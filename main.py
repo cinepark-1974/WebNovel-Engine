@@ -1,5 +1,5 @@
 """
-👖 BLUE JEANS WEB NOVEL ENGINE v3.8.2 — main.py
+👖 BLUE JEANS WEB NOVEL ENGINE v3.8.3 — main.py
 3단계 파이프라인 (CONCEPT → BUILD-UP → WRITING) + EXTENSION
 Core Arc 완결형 설계 + 인기 대응 확장 모드
 v3.0: Phase A 데이터 모듈 통합 (motifs/character/market/strategy)
@@ -67,6 +67,8 @@ v3.8.1: 물결표 보호가 실제로 적용되지 않던 문제 수정(__wrappe
         스피너에 경과 시간 표시(show_time) — 추론 단계에서도 시간이 계속 흐름
 v3.8.2: 서술 인칭 고정(시리즈 포맷 '서술 인칭' 칸 + 직전 회차 자동 감지) ·
         15금 작품 다운로드 영역의 '19금' 라벨 정정
+v3.8.3: 캐릭터 바이블 구조 정규화(normalize_character_bible) — JSON 복구가 villain을
+        love_interests 안에 넣던 사고 대응 (저장·복원·집필 시점 모두 적용) · 스냅샷 버전 표기 정정
 © 2026 BLUE JEANS PICTURES
 """
 
@@ -635,6 +637,39 @@ def call_claude_opus(prompt, max_tokens=8000, system=None, effort=None, label=No
                        system=system, effort=effort, label=label)
 
 
+def normalize_character_bible(bible):
+    """v3.8.3 — 캐릭터 바이블 구조 바로잡기.
+
+    JSON 복구(json_repair)가 닫는 괄호 위치를 잘못 추정하면 villain/supporting이
+    love_interests 배열 안으로 들어가는 사고가 생김 (차인부 실사용 테스트: 한도윤이
+    빌런 자리에서 빠짐). 배열 안의 '이름 없는 묶음'에서 최상위 키를 끌어올린다.
+    """
+    if not isinstance(bible, dict):
+        return bible
+    top_keys = ("protagonist", "villain", "supporting", "love_interests")
+    lis = bible.get("love_interests")
+    if isinstance(lis, list):
+        kept = []
+        for item in lis:
+            if isinstance(item, dict) and not item.get("name") and any(k in item for k in top_keys):
+                for k in top_keys:
+                    if k not in item:
+                        continue
+                    v = item[k]
+                    if k == "love_interests" and isinstance(v, list):
+                        kept.extend(x for x in v if isinstance(x, dict))
+                    elif k == "supporting" and isinstance(v, list):
+                        cur = bible.get("supporting") or []
+                        names = {x.get("name") for x in cur if isinstance(x, dict)}
+                        bible["supporting"] = cur + [x for x in v if isinstance(x, dict) and x.get("name") not in names]
+                    elif not bible.get(k):
+                        bible[k] = v
+            else:
+                kept.append(item)
+        bible["love_interests"] = kept
+    return bible
+
+
 def safe_json(raw):
     """
     LLM이 반환한 텍스트에서 JSON 추출 & 파싱.
@@ -943,7 +978,11 @@ PROJECT_KEYS = [
 
 def build_project_snapshot():
     """현재 세션 상태 전체를 JSON-serializable dict로 변환."""
-    snap = {"_engine_version": "2.1", "_saved_at": datetime.now().isoformat()}
+    try:
+        from prompt import ENGINE_VERSION as _EV
+    except ImportError:
+        _EV = "?"
+    snap = {"_engine_version": _EV, "_saved_at": datetime.now().isoformat()}  # v3.8.3: '2.1' 고정값 정정
     for k in PROJECT_KEYS:
         val = st.session_state.get(k)
         # episode_plots, episodes_19/15, episode_summaries는 int 키 → str 키
@@ -969,6 +1008,8 @@ def restore_project_snapshot(snap):
                     val = {int(kk): vv for kk, vv in val.items()}
                 except (ValueError, TypeError):
                     pass
+        if k == "character_bible":
+            val = normalize_character_bible(val)  # v3.8.3
         st.session_state[k] = val
     return True
 
@@ -2748,7 +2789,7 @@ with main_tabs[1]:
                             if st.session_state.character_bible else []
                         )
                         result["supporting"] = existing_supporting  # 조연이 이미 있으면 보존
-                        st.session_state.character_bible = result
+                        st.session_state.character_bible = normalize_character_bible(result)
                         
                         # 주연 인원 카운트
                         n_main = 1  # protagonist
@@ -2828,7 +2869,7 @@ with main_tabs[1]:
                     if result and isinstance(result, dict) and "supporting" in result:
                         # 주연 보존 + 조연만 교체
                         main_bible["supporting"] = result["supporting"]
-                        st.session_state.character_bible = main_bible
+                        st.session_state.character_bible = normalize_character_bible(main_bible)
                         n_supp = len(result.get("supporting", []))
                         st.success(f"✅ 조연 {n_supp}명 바이블 완성")
                     else:
@@ -2862,7 +2903,7 @@ with main_tabs[1]:
                     
                     result = safe_json(raw) if raw else None
                     if result:
-                        st.session_state.character_bible = result
+                        st.session_state.character_bible = normalize_character_bible(result)
                         st.success("✅ 통합 바이블 완성")
                     else:
                         st.error("생성 실패. 분할 생성을 사용하세요.")
@@ -3473,7 +3514,7 @@ with main_tabs[2]:
                         plot_data, ep_number=ep_write
                     )
                     # ③ 이번 회차 등장 캐릭터의 바이블 풀 데이터 추출
-                    cb_data = st.session_state.character_bible or {}
+                    cb_data = normalize_character_bible(st.session_state.character_bible or {})
                     chars_full_data_ep = []
                     # protagonist
                     p_full = cb_data.get("protagonist", {}) or {}
