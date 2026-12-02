@@ -1,5 +1,5 @@
 """
-👖 BLUE JEANS WEB NOVEL ENGINE v3.7.0 — main.py
+👖 BLUE JEANS WEB NOVEL ENGINE v3.7.1 — main.py
 3단계 파이프라인 (CONCEPT → BUILD-UP → WRITING) + EXTENSION
 Core Arc 완결형 설계 + 인기 대응 확장 모드
 v3.0: Phase A 데이터 모듈 통합 (motifs/character/market/strategy)
@@ -49,6 +49,7 @@ v3.7.0: [코미디 패치 — 「차인부」 대응]
         · 미성년 작품은 수위 모드와 무관하게 15금 집필 고정
         · 포맷 장치 키워드는 반복 검사·자동 정리에서 제외
         · 비밀 누설 검사: 폭로 회차 전 다른 인물의 대사에 누설 금지 표현이 나오면 경고 (무비용)
+v3.7.1: 푸터 버전 표시를 하드코딩 "v2.6" → prompt.ENGINE_VERSION · 빌드 날짜로 교체
 © 2026 BLUE JEANS PICTURES
 """
 
@@ -4683,12 +4684,16 @@ with main_tabs[2]:
                         )
 
 # ══════════════════════════════════════════════
-# Footer
+# Footer — v3.7.1: 하드코딩 "v2.6" → prompt.py의 실제 버전 표시
 # ══════════════════════════════════════════════
+try:
+    from prompt import ENGINE_VERSION as _ENGINE_VERSION, ENGINE_BUILD_DATE as _ENGINE_BUILD_DATE
+except ImportError:
+    _ENGINE_VERSION, _ENGINE_BUILD_DATE = "", ""
 st.markdown("---")
 st.markdown(
     '<p style="text-align:center;font-family:var(--body);font-size:0.7rem;color:var(--dim);">'
-    '© 2026 BLUE JEANS PICTURES · Web Novel Engine v2.6'
+    f'© 2026 BLUE JEANS PICTURES · Web Novel Engine {_ENGINE_VERSION} · build {_ENGINE_BUILD_DATE}'
     '</p>',
     unsafe_allow_html=True,
 )
