@@ -78,7 +78,8 @@ v3.9.0: [남은 문제 일괄 수정]
 v3.9.1: [실주행 버그] 프로젝트 JSON을 불러온 뒤 STEP 1 직접 입력 양식의 주인공·시리즈 포맷·
         비밀 단계 칸이 빈 값으로 남음 (입력칸이 첫 화면 값을 기억) → '저장'을 누르면 카드가
         빈 값으로 덮어써짐. 카드가 바뀌면 양식 기억값을 비우고 새 카드 값으로 다시 채움
-        (_reset_direct_form_if_card_changed)
+        (_reset_direct_form_if_card_changed). 작품 지향 라디오도 같은 원인으로 불러온 작품의
+        지향(중립 등)을 매 실행 첫 화면 값(남성향 등)으로 몰래 덮어쓰던 문제 함께 해결
 © 2026 BLUE JEANS PICTURES
 """
 
@@ -1023,7 +1024,10 @@ DIRECT_FORM_KEYS = (
 def _card_signature(card):
     import hashlib as _hl
     try:
-        raw = json.dumps(card or {}, ensure_ascii=False, sort_keys=True, default=str)
+        # 작품 지향 라디오가 매 실행 카드에 직접 쓰는 키는 제외 (라디오 조작만으로 양식이 초기화되지 않게)
+        _c = {k: v for k, v in (card or {}).items()
+              if k not in ("work_orientation", "work_orientation_mode", "target_consumption_tier")}
+        raw = json.dumps(_c, ensure_ascii=False, sort_keys=True, default=str)
     except Exception:
         raw = repr(card)
     return _hl.md5(raw.encode("utf-8")).hexdigest()
@@ -1056,6 +1060,7 @@ def restore_project_snapshot(snap):
         if k == "character_bible":
             val = normalize_character_bible(val)  # v3.8.3
         st.session_state[k] = val
+    st.session_state.pop("_direct_form_sig", None)  # v3.9.1: 양식 기억값 강제 초기화
     return True
 
 
