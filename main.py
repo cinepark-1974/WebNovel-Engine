@@ -4236,7 +4236,9 @@ with main_tabs[2]:
                     text = st.session_state.episodes_19[ep_write]
                     # 첫 줄에서 제목 추출
                     lines = text.strip().split("\n")
-                    title_line = lines[0].strip() if lines else f"EP{ep_write}"
+                    # v3.9.1: 첫 줄은 작품 인장(작품명)이라 'EP7. 제목' 줄을 찾아 쓴다
+                    title_line = next((l.strip() for l in lines[:8] if l.strip().startswith(f"EP{ep_write}")),
+                                      lines[0].strip() if lines else f"EP{ep_write}")
 
                     # ★ v3.0+ 다운로드 권장 안내 강화
                     st.markdown("---")
