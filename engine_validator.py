@@ -1,5 +1,5 @@
 """
-engine_validator.py — Engine v3.5 (구 v3.0 Phase C)
+engine_validator.py — Engine v3.6.1 (구 v3.0 Phase C) · v3.6.1: 13번째 축 AI_TELLS (A23, ai_tells.py)
 ====================================================
 회차 자가 검수·재료 활용 검증·전환점 자동 감지
 
@@ -469,7 +469,7 @@ def compute_episode_validation_score(
     intimacy_schedule: Optional[list] = None,  # ★ v3.3+ — 19금 콘텐츠 검수용
     rating_mode: str = "",              # ★ v3.3+ — 등급별 가중치 결정용
 ) -> dict:
-    """회차 단독 12축 종합 점수 (v3.5부터 확장).
+    """회차 단독 13축 종합 점수 (v3.6.1부터 확장 — AI_TELLS 추가).
     
     Returns:
         {
@@ -489,6 +489,8 @@ def compute_episode_validation_score(
                 "ADULT_CONTENT_FIDELITY": {score, applicable, detail},
                 # 신규 1축 (v3.5)
                 "NUMERIC_PRECISION":      {score, critical, detail},
+                # 신규 1축 (v3.6.1)
+                "AI_TELLS":               {score, critical, detail},
             },
             "overall": 0~100,
             "grade": "PASS|WARN|REDO",
@@ -624,43 +626,69 @@ def compute_episode_validation_score(
         "detail": numeric_score["detail"],
     }
     
-    # ─── 등급별 동적 가중치 (v3.3 → v3.5 재조정) ────
+    # ─── [v3.6.1 신규] 13번째 축 ──────────────────────
+    # 13) AI_TELLS — A23 AI 문체 지문 (ai_tells.py 사전 · 지문만 검사 · 무비용)
+    try:
+        from ai_tells import detect_ai_tells
+        _ai = detect_ai_tells(written_text)
+        axes["AI_TELLS"] = {
+            "score": _ai["score"],
+            "critical": False,
+            "detail": {
+                "total_hits": _ai["total_hits"],
+                "excess_hits": _ai["excess_hits"],
+                "per_1k": _ai["per_1k"],
+                "top": [f"{p['label']} {p['count']}회(허용 {p['allow']})"
+                        for p in _ai["by_pattern"] if p["excess"] > 0][:6],
+            },
+        }
+    except ImportError:
+        axes["AI_TELLS"] = {"score": 100, "critical": False,
+                            "detail": {"reason": "ai_tells 모듈 없음"}}
+
+    # ─── 등급별 동적 가중치 (v3.3 → v3.5 → v3.6.1 재조정) ────
     is_adult = bool(rating_mode and ("19" in rating_mode or "듀얼" in rating_mode))
     
     if is_adult:
         # 19금/듀얼 작품 — ADULT_CONTENT_FIDELITY 0.40, 나머지 11축 0.60
         # [v3.5] NUMERIC_PRECISION 0.05 신설 — NAMING/PROSE_HYGIENE 각 0.02, PLANT 0.01 차감
+        # [v3.6.1] AI_TELLS 0.06 신설 — DIALOGUE 0.02, MARKET 0.01,
+        #          MISE_EN_SCENE 0.01, LENGTH 0.01, CHARACTER 0.01 차감
         weights = {
             "ADULT_CONTENT_FIDELITY": 0.40,
-            "DIALOGUE_RATIO":         0.12,
+            "DIALOGUE_RATIO":         0.10,
             "MATERIAL_USAGE":         0.08,
+            "AI_TELLS":               0.06,
             "NAMING_DISCIPLINE":      0.06,
             "PROSE_HYGIENE":          0.06,
             "NUMERIC_PRECISION":      0.05,
             "PLANT_USAGE":            0.05,
-            "CHARACTER_CONSISTENCY":  0.04,
+            "CHARACTER_CONSISTENCY":  0.03,
             "CLIFFHANGER_STRENGTH":   0.04,
-            "MARKET_VIABILITY":       0.04,
-            "MISE_EN_SCENE":          0.03,
-            "LENGTH_DISCIPLINE":      0.03,
+            "MARKET_VIABILITY":       0.03,
+            "MISE_EN_SCENE":          0.02,
+            "LENGTH_DISCIPLINE":      0.02,
         }
     else:
         # 15금/미설정 작품 — ADULT_CONTENT_FIDELITY 0
         # [v3.5] NUMERIC_PRECISION 0.08 신설 — DIALOGUE 0.03, NAMING 0.02,
         #        PROSE_HYGIENE 0.02, MATERIAL 0.01 차감
+        # [v3.6.1] AI_TELLS 0.10 신설 — DIALOGUE 0.03, MISE_EN_SCENE 0.02,
+        #          MARKET 0.02, LENGTH 0.02, CLIFFHANGER 0.01 차감
         weights = {
             "ADULT_CONTENT_FIDELITY": 0.00,
             "MATERIAL_USAGE":         0.11,
             "CHARACTER_CONSISTENCY":  0.08,
-            "CLIFFHANGER_STRENGTH":   0.08,
-            "MISE_EN_SCENE":          0.05,
-            "MARKET_VIABILITY":       0.08,
+            "CLIFFHANGER_STRENGTH":   0.07,
+            "MISE_EN_SCENE":          0.03,
+            "MARKET_VIABILITY":       0.06,
             "PLANT_USAGE":            0.09,
-            "DIALOGUE_RATIO":         0.17,
+            "DIALOGUE_RATIO":         0.14,
             "NAMING_DISCIPLINE":      0.10,
             "PROSE_HYGIENE":          0.10,
             "NUMERIC_PRECISION":      0.08,
-            "LENGTH_DISCIPLINE":      0.06,
+            "AI_TELLS":               0.10,
+            "LENGTH_DISCIPLINE":      0.04,
         }
     
     overall = sum(axes[ax]["score"] * w for ax, w in weights.items())
@@ -2411,7 +2439,10 @@ def _self_test():
     assert "ADULT_CONTENT_FIDELITY" in result["axes"], "ADULT_CONTENT_FIDELITY 축 누락"
     # v3.5 신규
     assert "NUMERIC_PRECISION" in result["axes"], "NUMERIC_PRECISION 축 누락"
-    assert len(result["axes"]) == 12, f"축 개수 불일치: {len(result['axes'])}"
+    assert "AI_TELLS" in result["axes"], "AI_TELLS 축 누락 (v3.6.1)"
+    for _w in (result["weights_used"],):
+        assert abs(sum(_w.values()) - 1.0) < 1e-9, f"가중치 합계 1.0 아님: {sum(_w.values())}"
+    assert len(result["axes"]) == 13, f"축 개수 불일치: {len(result['axes'])} (v3.6.1: 13축)"
 
     # ★ [v3.5] NUMERIC_PRECISION (A22) 동작 검증
     _bad = (
@@ -2444,7 +2475,7 @@ def _self_test():
             ep_number=1, total_eps=50, rating_mode=_rm,
         )
         _w = _res["weights_used"]
-        assert len(_w) == 12, f"{_rm} 가중치 축 개수 불일치: {len(_w)}"
+        assert len(_w) == 13, f"{_rm} 가중치 축 개수 불일치: {len(_w)} (v3.6.1: 13축)"
         assert abs(sum(_w.values()) - 1.0) < 1e-9, f"{_rm} 가중치 합 != 1.0: {sum(_w.values())}"
     
     # ★ [v3.3] ADULT_CONTENT_FIDELITY 동작 검증

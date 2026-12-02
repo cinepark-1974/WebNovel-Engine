@@ -1,5 +1,5 @@
 """
-👖 BLUE JEANS WEB NOVEL ENGINE v3.6 — prompt.py
+👖 BLUE JEANS WEB NOVEL ENGINE v3.6.1 — prompt.py
 3단계 파이프라인 (CONCEPT → BUILD-UP → WRITING) + EXTENSION
 Core Arc 완결형 설계 + 인기 대응 확장 모드
 v2.6.4: Context-Aware Description (첫 등장 풀 / 재등장 압축 / 씬 타입 차등)
@@ -33,10 +33,17 @@ v3.6.0: 프롬프트 캐싱 분리 표식 CACHE_SPLIT 신설
         · build_episode_write_prompt: 공통 블록(룰셋·장르·톤·문체·캐릭터 바이블) →
           표식 → 회차별 블록(플롯·이전 회차·떡밥·페이싱) 순으로 재배치 (내용 동일)
         · build_episode_plot_prompt: 공통 규칙 → 표식 → 회차별 재료 순으로 재배치
+v3.6.1: A23. AI 문체 지문 금지 신설 (ai_tells.build_ai_tell_rule_block — 사전에서 자동 생성)
+        · 분량 압박 문구 개정: LENGTH_ENFORCEMENT·집필 지시·분량 미달 체크리스트
+        · MISE_EN_SCENE_CHECKLIST 1·3·4·5·6항, FLOW_INDUCTION_RULES 동일시 장치 본문 교체 (번호 유지)
+        · build_episode_write_prompt: A23(공통 블록) + prev_ai_feedback(회차별 블록)
+          + FINAL_CRAFT_CHECK(출력 형식 직전) 주입
+        · 15금 변환·핀포인트 재집필·분량 보완 프롬프트에 A23 주입
+        · build_ai_tell_fix_prompt 신설 (검출 줄 단위 교정 제안)
 © 2026 BLUE JEANS PICTURES
 """
 
-ENGINE_VERSION = "v3.6.0"
+ENGINE_VERSION = "v3.6.1"
 ENGINE_BUILD_DATE = "2026-12-02"
 
 # v3.6.0: 프롬프트 캐싱 분리 표식.
@@ -44,6 +51,20 @@ ENGINE_BUILD_DATE = "2026-12-02"
 # 이 표식 뒤 = 회차마다 바뀌는 블록 (플롯·이전 회차·떡밥·회차별 지시)
 # main.call_claude()가 표식 앞부분을 1시간 프롬프트 캐시에 올린다.
 CACHE_SPLIT = "<<<BJ_CACHE_SPLIT>>>"
+
+# [v3.6.1] AI 문체 지문 사전 (단일 출처 — 룰·검출·피드백 공용)
+try:
+    from ai_tells import (
+        build_ai_tell_rule_block, build_ai_tell_feedback_block,
+        FINAL_CRAFT_CHECK, CATEGORIES as AI_TELL_CATEGORIES,
+    )
+    AI_TELL_RULE_BLOCK = build_ai_tell_rule_block()
+except ImportError:
+    AI_TELL_RULE_BLOCK = ""
+    FINAL_CRAFT_CHECK = ""
+    AI_TELL_CATEGORIES = {}
+    def build_ai_tell_feedback_block(report, ep_number, top_n=6):
+        return ""
 
 # =================================================================
 # [v3.0] Phase A 데이터 모듈 import (선택적 — 실패해도 v2.6.4 동작 유지)
@@ -191,7 +212,8 @@ def build_system_prompt(narrative_tone="", for_episode_write=False):
 이는 절대 규칙이며, 짧게 끝내는 것은 작가로서 가장 큰 결격사유입니다.
 - 한 씬 최소 1,000~1,500자
 - 회차 전체 최소 4,800자
-- 분량이 부족하면 인물 내면·감각 묘사·대사 후 반응을 더 풀어쓸 것
+- 분량은 사건·대사 교환·장면으로 채울 것 (v3.6.1)
+- 몸짓·시선·호흡·정적·감각 묘사로 분량을 늘리지 말 것 — AI 문체의 첫째 원인 (A23)
 - "이 정도면 됐다"는 판단을 절대 하지 말 것
 - 플롯의 모든 사건을 충실히 묘사할 것
 """.strip()
@@ -867,7 +889,7 @@ MISE_EN_SCENE_CHECKLIST = """
 1. 공간 디테일
    □ 어디인가 — 구체적 장소명·층수·구역
    □ 무엇이 보이는가 — 시각적 디테일 (색·재질·구조)
-   □ 무엇이 들리는가 — 소리 (배경음·정적·발걸음)
+   □ 무엇이 들리는가 — 장면에만 있는 구체적 소리 (정적·침묵 서술은 A23 위반)
    □ 무엇이 느껴지는가 — 온도·습도·냄새·공기
 
 2. 시간/조명 묘사
@@ -878,28 +900,29 @@ MISE_EN_SCENE_CHECKLIST = """
    □ 첫 등장: 캐릭터 바이블의 외모/패션 풀 활용 (250자 내외)
    □ 재등장: 외모 풀 묘사 금지 — 행동/말투/심리 변화에 집중
    □ 직업 공간/소품 디테일 (Profession Pack 활용)
-   □ 표정의 미세한 변화
+   □ 표정은 장면을 바꾸는 순간에만 (미세한 표정 변화 나열 금지 — A23)
 
-4. 대사 + 비언어 신호
+4. 대사 + 비언어 신호 (v3.6.1 개정)
    □ 5턴 이상의 자연스러운 대화 (단, 일상/이동 씬은 3턴 이하 가능)
    □ 캐릭터별 말투 패턴 준수
-   □ 대사 사이의 침묵·시선·작은 행동
+   □ 대사 사이 행동은 새 정보를 줄 때만 — 소품을 쓰거나, 말과 다른 행동을 하거나
+     (침묵·시선·숨·고개 끄덕임 같은 빈 몸짓은 A23 허용치 안에서만)
 
-5. POV 캐릭터 내면 독백
-   □ 감각적 즉시 반응 (소름·체온·심박)
+5. POV 캐릭터 내면 독백 (v3.6.1 개정)
+   □ 판단·계산·말하지 못한 대사 — 이 인물의 말투로 (소름·심박 같은 신체 반응 나열 금지)
    □ 과거 기억과의 연결 (회상·연상)
-   □ 의도와 가면의 차이 (속마음 vs 표정)
+   □ 의도와 가면의 차이 (속마음 vs 겉으로 한 말)
 
-6. 행동 디테일 + 씬 전환
-   □ 캐릭터별 고유 행동 패턴 표현
-   □ 손짓·시선 방향·호흡·자세
+6. 행동 디테일 + 씬 전환 (v3.6.1 개정)
+   □ 캐릭터별 고유 행동 패턴 표현 (다른 인물이 하지 않을 동작)
+   □ 손에 든 물건·소품으로 하는 행동 우선 (손짓·시선·호흡·자세 일반 묘사 금지)
    □ 다음 씬으로의 자연스러운 전환
 
 [씬 타입별 차등 규칙]
 
 ▶ 첫 등장(first_appearance) / 첫 만남(first_meeting) / 관능(intimacy) / 이별(breakup) / 폭로(reveal_or_twist)
    → 6개 항목 모두 풀 적용. 1,400~2,000자.
-   → 외모/감각/내면 독백 비중 ↑.
+   → 외모/내면 독백 비중 ↑. 단 감각 묘사도 A23 허용치 안에서.
 
 ▶ 표준 씬(standard) / 갈등(conflict) / 첫 데이트(first_date)
    → 6개 항목 균형 적용. 1,200~1,700자.
@@ -1491,7 +1514,7 @@ FLOW_INDUCTION_RULES = """[독자 몰입 유도 규칙 — 몰입(Flow) 이론 �
    □ 독자-주인공 동일시 장치 삽입 (최소 1회)
      · 일반명사/애칭으로 부르기 ('그녀', '선배', '공주')
      · 내면 독백으로 공감 유발
-     · 일상적 감정 언어화 ('~한 기분', '~인 것처럼')
+     · 일상적 감정 언어화 — 인물 자신의 말투로 짧게 ('묘한 기분'·'~인 것처럼' 같은 모호어 금지, A23)
    □ 개연성 없는 비약 금지
    □ 세계관/설정 과다 설명 금지 (2~3문장 안에 녹이기)
 
@@ -4101,7 +4124,9 @@ def build_episode_write_prompt(episode_plot, characters, style_dna,
                                scene_types=None,
                                # v3.0 Phase B — 신규 블록 빌더 활성화 플래그
                                # 인자가 비어있어도 v2.6.4 동작 유지 (호환성)
-                               use_v3_blocks=True):
+                               use_v3_blocks=True,
+                               # v3.6.1 — 직전 회차 AI 문체 검출 결과 (추가 호출 없음)
+                               prev_ai_feedback=""):
     """회차 원고 집필.
     
     v2.6.4: 컨텍스트 인식 묘사 (첫 등장 풀/재등장 압축/씬 타입 차등)
@@ -4200,6 +4225,8 @@ def build_episode_write_prompt(episode_plot, characters, style_dna,
 
 {AI_ANTI_PATTERN}
 
+{AI_TELL_RULE_BLOCK}
+
 {WEB_NOVEL_PROSE_RULES}
 
 {EPISODE_STRUCTURE}
@@ -4233,6 +4260,8 @@ def build_episode_write_prompt(episode_plot, characters, style_dna,
 
 {intimacy_directive}
 
+{prev_ai_feedback}
+
 [떡밥 맵 — 이번 회차]
 {plant_map_relevant}
 
@@ -4248,8 +4277,8 @@ def build_episode_write_prompt(episode_plot, characters, style_dna,
 - {min_len}자 미만은 "분량 미달"로 실패 처리됨. 절대 짧게 끝내지 말 것.
 - 한 씬당 평균 1,200~1,700자 × 3~4씬 = 4,500~6,500자
 - 짧게 요약하지 말고 장면을 충실히 전개할 것
-- 인물의 내면 독백·감각 묘사·디테일을 충분히 풀어쓸 것
-- 대사 사이사이 비언어적 신호(시선·호흡·손짓·정적)를 묘사로 채울 것
+- 분량은 대사를 한 번 더 주고받게 하고, 인물이 한 번 더 선택하게 해서 채울 것 (v3.6.1)
+- 대사 사이에 몸짓을 끼워 넣는 것은 그 몸짓이 새 정보를 줄 때만 (A23)
 
 [구조 분배 — {target_len}자 기준]
 - 플랫폼: {platform} (표준 {min_len}~{max_len}자)
@@ -4263,15 +4292,18 @@ def build_episode_write_prompt(episode_plot, characters, style_dna,
 - 대사 비율 40% 이상
 - ★ 웹소설식 줄바꿈: 문장마다 줄바꿈, 문단(2~4줄) 사이 빈 줄 하나
 - ★ 대사-지문 반드시 분리 (영어권식 "said" 뒤붙이기 금지)
-- AI Anti-Pattern A1~A14 준수
+- AI Anti-Pattern A1~A23 준수 (A23 AI 문체 지문은 집필 직후 자동 검사됨)
 - 마지막 3~5줄이 가장 중요
 
-[분량 미달 방지 체크리스트]
-□ 각 씬의 시작 묘사 충분한가 (배경·인물 진입)
-□ 대사 직후 반응(표정·생각·행동) 묘사 있는가
-□ 감각적 디테일(시각·청각·후각·촉각) 풀어 썼는가
-□ 회상·복선 자연스럽게 녹였는가
+[분량 미달 방지 체크리스트 — v3.6.1 개정]
+□ 플롯의 사건이 전부 장면으로 그려졌는가 (요약으로 넘긴 사건 없음)
+□ 각 씬에서 대사가 충분히 오갔는가 (한쪽이 묻고 끝나지 않음)
+□ 인물이 씬마다 최소 한 번은 무언가를 결정하거나 시도했는가
+□ 회상·복선을 사건 속에 녹였는가
 □ 마지막 훅 전에 충분한 빌드업 있는가
+□ 분량을 몸짓·정적·감각 묘사로 채운 곳은 없는가 (A23)
+
+{FINAL_CRAFT_CHECK}
 
 [출력 형식 — 반드시 지킬 것]
 첫 줄: 회차 제목만 (예: "EP17. 가면 뒤의 남자")
@@ -4299,6 +4331,10 @@ def build_rating_convert_prompt(episode_19_text):
 4. 캐릭터 관계 온도 변화 동일
 5. 클리프행어 변경 금지
 6. ★ 회차 제목(첫 줄)은 그대로 유지
+7. ★ 수위를 낮춘 자리를 몸짓·시선·호흡·정적·감각 묘사로 메우지 않는다 (v3.6.1 · A23)
+   — 장면 전환이나 대사로 넘긴다
+
+{AI_TELL_RULE_BLOCK}
 
 [19금 원본]
 {episode_19_text}
@@ -4581,6 +4617,9 @@ def build_episode_redo_prompt(
 - 재료를 명시적으로 호명하지 말고 행동·풍경·관계로 보여줄 것
 - 분량 목표: {target_length}자 (±500자)
 - 수위: {rating}금 등급 준수
+- 보강한 자리를 몸짓·시선·호흡·정적·감각 묘사로 채우지 않음 (v3.6.1 · A23)
+
+{AI_TELL_RULE_BLOCK}
 
 [출력]
 재집필된 회차 본문 (제목·회차 번호 포함, 본문만).
@@ -4619,6 +4658,8 @@ def build_episode_expand_prompt(paragraphs, shortage, min_len, target_len,
 
 {AI_ANTI_PATTERN}
 
+{AI_TELL_RULE_BLOCK}
+
 {WEB_NOVEL_PROSE_RULES}
 
 [추가 분량]
@@ -4628,8 +4669,9 @@ def build_episode_expand_prompt(paragraphs, shortage, min_len, target_len,
 [추가 원칙]
 ★ 기존 문단은 절대 다시 쓰지 않는다. 새 텍스트만 쓴다.
 ★ 앞뒤 문단과 바로 이어지도록 쓴다. 추가분만 읽어도 어색하지 않게.
-★ 새 사건·새 인물·새 정보 공개 금지. 이미 일어난 장면의 대사 주고받기·반응·
-  행동·감각을 늘리는 방식으로만 보완한다.
+★ 새 사건·새 인물·새 정보 공개 금지. 이미 일어난 장면 안에서 대사를 더 주고받게
+  하거나, 인물이 한 번 더 시도·선택하게 해서 보완한다.
+★ 몸짓·시선·호흡·정적·감각 묘사로 분량을 채우지 않는다 (A23).
 ★ 대사 비율 40% 이상 유지. 지문으로 감정을 설명하지 않는다.
 ★ 마지막 문단 [{last_id}] 뒤에는 넣지 않는다 (클리프행어 보존).
 ★ 웹소설식 줄바꿈 (문장마다 줄바꿈, 문단 사이 빈 줄)
@@ -4641,4 +4683,41 @@ def build_episode_expand_prompt(paragraphs, shortage, min_len, target_len,
 {{"insertions": [
   {{"after": 문단번호(정수), "text": "끼워 넣을 새 텍스트"}}
 ]}}
+""".strip()
+
+
+
+# =================================================================
+# [v3.6.1] AI 문체 핀포인트 교정 제안
+# 검출된 문장만 보내고, 문장별 대안만 받는다. 적용 여부는 작가가 고른다.
+# =================================================================
+def build_ai_tell_fix_prompt(items, style_dna="", style_strength="중"):
+    """items: [{"key": int, "line": 원문 줄, "label": 검출 패턴, "context": 앞뒤 줄}]"""
+    rows = []
+    for it in items:
+        rows.append(
+            f"[{it['key']}] 검출: {it['label']}\n"
+            f"  앞뒤: {it.get('context', '').strip()}\n"
+            f"  원문: {it['line'].strip()}"
+        )
+    return f"""[TASK] 웹소설 지문 교정 제안 — AI 문체 지문 제거
+
+아래 원문 줄들은 AI 문체 검사에 걸린 지문입니다. 각 줄마다 대안 한 줄을 쓰세요.
+
+{_style_block(style_dna, style_strength)}
+
+{AI_TELL_RULE_BLOCK}
+
+[교정 원칙]
+★ 사건·정보·인물 관계는 바꾸지 않는다. 그 줄이 하던 일만 다른 방식으로 한다.
+★ 그 줄이 하는 일이 없으면 "new": "" (삭제 제안)으로 답한다. 삭제가 가장 좋은 교정일 때가 많다.
+★ 대안에 A23 사전의 다른 표현을 새로 쓰지 않는다.
+★ 앞뒤 줄과 자연스럽게 이어지게, 웹소설 지문 길이(한 줄 15~40자)로 쓴다.
+★ 원문보다 길게 쓰지 않는다.
+
+[교정 대상]
+{chr(10).join(rows)}
+
+[출력 — JSON만]
+{{"fixes": [{{"key": 번호(정수), "new": "대안 한 줄 또는 빈 문자열", "why": "10자 이내 이유"}}]}}
 """.strip()

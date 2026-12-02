@@ -1,5 +1,5 @@
 """
-👖 BLUE JEANS WEB NOVEL ENGINE v3.6 — main.py
+👖 BLUE JEANS WEB NOVEL ENGINE v3.6.1 — main.py
 3단계 파이프라인 (CONCEPT → BUILD-UP → WRITING) + EXTENSION
 Core Arc 완결형 설계 + 인기 대응 확장 모드
 v3.0: Phase A 데이터 모듈 통합 (motifs/character/market/strategy)
@@ -32,6 +32,16 @@ v3.6.0: [비용 패치]
         · 회차 집필·플롯 프롬프트 공통 블록 1시간 프롬프트 캐싱 (CACHE_SPLIT)
         · 호출별 토큰·금액 기록 + "💰 API 사용량 · 비용 설정" 패널 (프로젝트 JSON에 저장)
         · 비용이 드는 버튼에 "API n회" 표시
+v3.6.1: [문장 품질 · AI 문체 차단 설계]
+        · 원인 제거: 분량 규칙·집필 지시·미장센 체크리스트·몰입 규칙에 있던
+          "감각 묘사·비언어 신호(시선·호흡·정적)로 분량 채우기" 지시를 삭제·개정
+          → 분량은 사건·대사 교환·인물의 선택으로 채움
+        · ai_tells.py 신설 — AI 문체 지문 사전(8유형 46패턴) 단일 출처
+          (프롬프트 A23 룰 · 13번째 자가검수 축 · 화면 리포트가 같은 사전 사용)
+        · 회차 집필 직후 자동 검사 패널 (무비용, 지문만 검사)
+        · 직전 회차 검출 결과를 다음 회차 프롬프트에 자동 주입 (추가 호출 없음)
+        · AI 문체 교정 제안: 검출된 줄만 보내 대안 받기 → 작가가 체크한 항목만 적용 · 되돌리기
+        · 본문 집필(Opus) 추론 강도 기본값 low → medium (문장 품질 우선)
 © 2026 BLUE JEANS PICTURES
 """
 
@@ -63,6 +73,7 @@ from prompt import (
     # v3.0 Phase C — 자가 검수 + 핀포인트 재집필
     build_validation_prompt, build_episode_redo_prompt,
     build_episode_expand_prompt,  # v3.5.1
+    build_ai_tell_fix_prompt,     # v3.6.1
     # v3.0 Phase D — 기획서 자동 변환
     build_brief_to_seed_prompt, build_brief_episode_extraction_prompt,
 )
@@ -259,6 +270,13 @@ textarea { font-family: var(--body) !important; font-size: 0.9rem !important; }
 </style>
 """, unsafe_allow_html=True)
 
+# v3.6.1 — AI 문체 지문 검출 (무비용)
+try:
+    from ai_tells import detect_ai_tells, build_ai_tell_feedback_block
+except ImportError:
+    detect_ai_tells = None
+    build_ai_tell_feedback_block = lambda *a, **kw: ""
+
 # ══════════════════════════════════════════════
 # Brand Header
 # ══════════════════════════════════════════════
@@ -287,7 +305,7 @@ MAX_TOKENS_ANALYSIS = 4000
 THINKING_HEADROOM = 8000
 MAX_TOKENS_CEILING = 64000
 EFFORT_LEVELS = ["low", "medium", "high"]
-DEFAULT_EFFORT = {"episode": "low", "other": "low"}
+DEFAULT_EFFORT = {"episode": "medium", "other": "low"}  # v3.6.1: 본문 문장 품질 우선
 
 # 1M 토큰당 달러 (2026-12 공식 가격표 기준. 가격이 바뀌면 여기만 수정)
 #  cache_write_1h = 1시간 캐시 저장 (입력가 2배), cache_read = 캐시 재사용
@@ -688,7 +706,7 @@ defaults = {
     "brief_act_structure": [],           # ACT 구조 정보
     # v3.6.0 — 비용 관리
     "api_usage_log": [],                 # 호출별 토큰·금액 기록
-    "effort_episode": "low",             # 본문 집필(Opus) 추론 강도
+    "effort_episode": "medium",          # 본문 집필(Opus) 추론 강도 (v3.6.1: 품질 우선)
     "effort_other": "low",               # 그 밖의 호출(Sonnet) 추론 강도
 }
 for k, v in defaults.items():
@@ -735,9 +753,9 @@ with st.expander(
         st.session_state.effort_episode = st.selectbox(
             "본문 집필(Opus) 추론 강도",
             EFFORT_LEVELS,
-            index=EFFORT_LEVELS.index(st.session_state.get("effort_episode", "low")),
+            index=EFFORT_LEVELS.index(st.session_state.get("effort_episode", "medium")),
             help="Opus 5.5는 쓰기 전에 항상 추론하고, 추론 토큰도 출력 요금으로 과금됩니다. "
-                 "low가 가장 저렴합니다. 문장 품질이 아쉬울 때만 medium으로 올리세요.",
+                 "기본 medium(문장 품질 우선). 비용을 줄일 때 low, 결정적 회차에만 high.",
             key="effort_episode_sel",
         )
     with c_e2:
@@ -3170,6 +3188,15 @@ with main_tabs[2]:
                                 # (concept_dict / characters_full_data에 v3.0 신규 필드가
                                 #  있으면 자동으로 추가 주입됨. 비어있으면 v2.6.4 동작)
                                 use_v3_blocks=True,
+                                # v3.6.1: 직전 회차 AI 문체 검출 → 이번 회차 경고 (추가 호출 없음)
+                                prev_ai_feedback=(
+                                    build_ai_tell_feedback_block(
+                                        detect_ai_tells(st.session_state.episodes_19[ep_write - 1]),
+                                        ep_write - 1,
+                                    )
+                                    if detect_ai_tells and (ep_write - 1) in st.session_state.episodes_19
+                                    else ""
+                                ),
                             ),
                             MAX_TOKENS_EPISODE,
                             system=build_system_prompt(
@@ -3385,6 +3412,127 @@ with main_tabs[2]:
                                 f"{len(_cur):,} → {len(_cleaned):,}자"
                             )
                             st.rerun()
+                    # ── v3.6.1 AI 문체 검사 (A23) — 집필 직후 자동 · 무비용 ──
+                    if detect_ai_tells:
+                        _ai = detect_ai_tells(_cur)
+                        _over = [x for x in _ai["by_pattern"] if x["excess"] > 0]
+                        _ai_title = (
+                            f"🤖 AI 문체 검사 (A23) — {_ai['score']}점 · "
+                            + (f"허용치 초과 {_ai['excess_hits']}곳" if _over else "초과 없음")
+                        )
+                        with st.expander(_ai_title, expanded=bool(_over)):
+                            if not _over:
+                                st.success("AI 문체 지문이 허용치 안에 있습니다.")
+                            else:
+                                st.caption(
+                                    "지문만 검사합니다 (대사 제외). 패턴마다 회차당 허용 횟수가 있고, "
+                                    "넘긴 만큼 감점됩니다. 이 결과는 다음 회차 집필 프롬프트에 자동으로 들어갑니다."
+                                )
+                                st.dataframe(
+                                    [{"유형": x["label"], "횟수": x["count"], "허용": x["allow"],
+                                      "고치는 법": x["fix"]} for x in _over],
+                                    hide_index=True,
+                                )
+                                _sugg_store = st.session_state.setdefault("ai_fix_suggestions", {})
+                                _sg = _sugg_store.get(ep_write)
+                                if _sg and _sg.get("base") != _cur:
+                                    _sugg_store.pop(ep_write, None)
+                                    _sg = None
+                                _seen, _targets = set(), []
+                                for h in _ai["hits"]:
+                                    if h["line_no"] in _seen or h["line_no"] < 0:
+                                        continue
+                                    _seen.add(h["line_no"])
+                                    _targets.append(h)
+                                _targets = _targets[:25]
+                                if not _sg and _targets:
+                                    st.caption(
+                                        "교정 제안은 검출된 줄만 보내고 줄마다 대안 한 줄만 받습니다. "
+                                        "원고는 작가가 체크한 항목만 바뀝니다."
+                                    )
+                                    if st.button(
+                                        f"🎯 AI 문체 교정 제안 받기 — {len(_targets)}줄 (Opus · API 1회)",
+                                        key=f"ai_fix_req_{ep_write}",
+                                    ):
+                                        _lines_all = _cur.split("\n")
+                                        def _ctx(i):
+                                            prev = next((_lines_all[j] for j in range(i - 1, -1, -1) if _lines_all[j].strip()), "")
+                                            nxt = next((_lines_all[j] for j in range(i + 1, len(_lines_all)) if _lines_all[j].strip()), "")
+                                            return f"{prev.strip()} / (원문) / {nxt.strip()}"
+                                        _items = [{"key": k, "line": h["line"], "label": h["label"],
+                                                   "context": _ctx(h["line_no"])}
+                                                  for k, h in enumerate(_targets)]
+                                        with st.spinner("교정 제안 받는 중 (Opus)..."):
+                                            _raw_fix = call_claude_opus(
+                                                build_ai_tell_fix_prompt(
+                                                    _items, style_dna=st.session_state.style_dna,
+                                                    style_strength=st.session_state.style_strength,
+                                                ),
+                                                max_tokens=max(2000, 120 * len(_items)),
+                                                system=build_system_prompt(
+                                                    narrative_tone=concept.get("narrative_tone", ""),
+                                                    for_episode_write=True,
+                                                ),
+                                                label=f"EP{ep_write} AI 문체 교정 제안",
+                                            )
+                                        _fx = safe_json(_raw_fix) if _raw_fix else None
+                                        _fx = (_fx or {}).get("fixes", []) if isinstance(_fx, dict) else (_fx or [])
+                                        _rows = []
+                                        for f in _fx:
+                                            try:
+                                                k = int(f.get("key"))
+                                            except (TypeError, ValueError, AttributeError):
+                                                continue
+                                            if 0 <= k < len(_targets):
+                                                h = _targets[k]
+                                                _rows.append({"line_no": h["line_no"], "orig": h["line"],
+                                                              "new": str(f.get("new") or "").strip(),
+                                                              "why": str(f.get("why") or ""), "label": h["label"]})
+                                        if _rows:
+                                            _sugg_store[ep_write] = {"base": _cur, "rows": _rows}
+                                            st.rerun()
+                                        else:
+                                            st.error("❌ 교정 제안을 받지 못했습니다. 원고는 바뀌지 않았습니다.")
+                                if _sg:
+                                    st.markdown("**교정 제안 — 적용할 항목만 체크하세요**")
+                                    _all = st.checkbox("모두 선택", key=f"ai_fix_all_{ep_write}")
+                                    _chosen = []
+                                    for i, r in enumerate(_sg["rows"]):
+                                        _new_disp = r["new"] if r["new"] else "(이 줄 삭제)"
+                                        if st.checkbox(
+                                            f"{r['orig']}  →  {_new_disp}   · {r['label']}",
+                                            value=_all, key=f"ai_fix_{ep_write}_{i}",
+                                        ):
+                                            _chosen.append(r)
+                                    c_ap, c_dc = st.columns(2)
+                                    with c_ap:
+                                        if st.button(f"✅ 체크한 {len(_chosen)}개 적용",
+                                                     key=f"ai_fix_apply_{ep_write}",
+                                                     disabled=not _chosen):
+                                            _ls = _cur.split("\n")
+                                            _applied = 0
+                                            for r in sorted(_chosen, key=lambda x: -x["line_no"]):
+                                                i = r["line_no"]
+                                                if 0 <= i < len(_ls) and _ls[i].strip() == r["orig"]:
+                                                    if r["new"]:
+                                                        _lead = _ls[i][: len(_ls[i]) - len(_ls[i].lstrip())]
+                                                        _ls[i] = _lead + r["new"]
+                                                    else:
+                                                        _ls.pop(i)
+                                                        if 0 < i < len(_ls) and not _ls[i - 1].strip() and not _ls[i].strip():
+                                                            _ls.pop(i)
+                                                    _applied += 1
+                                            if _applied:
+                                                _backups[ep_write] = _cur
+                                                st.session_state.episodes_19[ep_write] = "\n".join(_ls)
+                                                _sugg_store.pop(ep_write, None)
+                                                st.success(f"✅ {_applied}개 교정 적용")
+                                                st.rerun()
+                                    with c_dc:
+                                        if st.button("🗑️ 제안 버리기", key=f"ai_fix_discard_{ep_write}"):
+                                            _sugg_store.pop(ep_write, None)
+                                            st.rerun()
+
                     if ep_write in _backups:
                         if st.button(f"↩️ EP{ep_write} 직전 보완·정리 이전으로 되돌리기",
                                      key=f"expand_undo_{ep_write}"):
@@ -3680,7 +3828,7 @@ with main_tabs[2]:
                             # (15금 트랙은 가중치 0으로 자동 처리)
                             
                             # 1차: 패턴 매칭 검수 (빠름·무비용)
-                            with st.spinner(f"1차 패턴 매칭 검수 중... (12축 v3.5 — 19금 충실도 + A22 포함, {check_rating} 트랙)"):
+                            with st.spinner(f"1차 패턴 매칭 검수 중... (13축 v3.6.1 — 19금 충실도 + A22 + A23 AI 문체 포함, {check_rating} 트랙)"):
                                 rule_result = compute_episode_validation_score(
                                     concept=concept,
                                     character_bible=chars_data,
@@ -3754,7 +3902,7 @@ with main_tabs[2]:
                                 st.metric("최저 회차", f"EP{w['ep']} ({w['overall']})")
                         
                         # 5축 평균
-                        st.markdown("**12축 누적 평균** (v3.5)")
+                        st.markdown("**13축 누적 평균** (v3.6.1)")
                         axis_labels = {
                             "MATERIAL_USAGE": "재료 활용",
                             "CHARACTER_CONSISTENCY": "캐릭터 차별화",
@@ -3768,6 +3916,7 @@ with main_tabs[2]:
                             "LENGTH_DISCIPLINE": "분량 규율",
                             "ADULT_CONTENT_FIDELITY": "19금 콘텐츠 충실도",
                             "NUMERIC_PRECISION": "수치 정밀 표현 절제 (A22)",
+                            "AI_TELLS": "AI 문체 지문 (A23)",
                         }
                         for ax, score in summary.get("axis_avgs", {}).items():
                             label = axis_labels.get(ax, ax)
