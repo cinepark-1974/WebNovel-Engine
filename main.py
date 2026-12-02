@@ -82,6 +82,8 @@ v3.9.1: [실주행 버그] 프로젝트 JSON을 불러온 뒤 STEP 1 직접 입�
         지향(중립 등)을 매 실행 첫 화면 값(남성향 등)으로 몰래 덮어쓰던 문제 함께 해결
         · 회차 선택칸(플롯·집필)이 불러온 뒤에도 1화에 머물던 문제 → 다음에 할 회차로 맞춤
           (집필 직후에는 방금 쓴 회차에 머물러 보완·줄이기·AI 지문 점검을 이어서 할 수 있게 함)
+        · 📒 앞 회차 사실 대장 채우기 — v3.9.0 이전에 쓴 회차(대장 비어 있음)를 한 번에 채움
+          (실주행 EP4 충돌 검사 5건 중 4건이 'EP1~3 대장 없음'에서 나온 추측)
 © 2026 BLUE JEANS PICTURES
 """
 
@@ -881,6 +883,7 @@ defaults = {
     "api_usage_log": [],                 # 호출별 토큰·금액 기록
     # v3.9.0 — 확정 사실 대장 · 회차별 설정 충돌
     "fact_ledger": [],                   # [{ep, fact}]
+    "ledger_backfilled": [],             # v3.9.1 대장 채우기를 마친 회차
     "continuity_reports": {},            # {ep: [충돌 설명]}
     "effort_episode": "low",             # 본문 집필(Opus) 추론 강도 (v3.8.0: low 기본)
     "effort_other": "low",               # 그 밖의 호출(Sonnet) 추론 강도
@@ -991,6 +994,7 @@ PROJECT_KEYS = [
     "intimacy_schedule",
     "api_usage_log",  # v3.6.0 — 작품별 누적 비용
     "fact_ledger",          # v3.9.0
+    "ledger_backfilled",    # v3.9.1
     "continuity_reports",   # v3.9.0
 ]
 
@@ -3936,6 +3940,48 @@ with main_tabs[2]:
                                 f"{len(_cur):,} → {len(_cleaned):,}자"
                             )
                             st.rerun()
+                    # ── v3.9.1 사실 대장이 빈 이전 회차 채우기 (v3.9.0 이전에 쓴 회차) ──
+                    _led_now = st.session_state.get("fact_ledger") or []
+                    _led_eps = {int(x.get("ep", 0) or 0) for x in _led_now}
+                    _missing_led = sorted(k for k in st.session_state.episodes_19
+                                          if isinstance(k, int) and k < ep_write and k not in _led_eps
+                                          and k not in (st.session_state.get("ledger_backfilled") or []))
+                    if _missing_led:
+                        st.caption(f"📒 EP{', EP'.join(map(str, _missing_led))}는 확정 사실 대장이 비어 있어 "
+                                   "설정 충돌 검사의 비교 기준이 약합니다.")
+                        if st.button(f"📒 앞 회차 사실 대장 채우기 — {len(_missing_led)}회차 "
+                                     f"(Sonnet · API {len(_missing_led)}회 · 원고는 바뀌지 않음)",
+                                     key=f"ledger_backfill_{ep_write}"):
+                            _bf_failed = False
+                            for _k in _missing_led:
+                                _raw = call_claude(
+                                    build_episode_summary_prompt(
+                                        st.session_state.episodes_19[_k], _k,
+                                        fact_ledger=format_fact_ledger(
+                                            st.session_state.get("fact_ledger") or [], upto_ep=_k),
+                                    ),
+                                    MAX_TOKENS_ANALYSIS,
+                                    label=f"EP{_k} 사실 대장 채우기",
+                                )
+                                if not _raw:
+                                    st.error(f"EP{_k} 사실 대장 채우기 실패 — 다시 눌러 주세요. "
+                                             "(앞서 채운 회차는 저장됨)")
+                                    _bf_failed = True
+                                    break
+                                _s2, _f2, _c2 = parse_summary_output(_raw)
+                                if not st.session_state.episode_summaries.get(_k) and _s2:
+                                    st.session_state.episode_summaries[_k] = _s2
+                                st.session_state.fact_ledger = (
+                                    [x for x in (st.session_state.get("fact_ledger") or [])
+                                     if int(x.get("ep", 0) or 0) != _k]
+                                    + [{"ep": _k, "fact": f} for f in _f2]
+                                )
+                                st.session_state.setdefault("continuity_reports", {})[_k] = _c2
+                                # 사실이 하나도 안 나온 회차는 다시 묻지 않도록 기록
+                                st.session_state.setdefault("ledger_backfilled", []).append(_k)
+                            if not _bf_failed:  # 실패 메시지가 화면에서 사라지지 않게
+                                st.rerun()
+
                     # ── v3.9.0 설정 충돌 검사 결과 (요약 호출에서 함께 나옴 · 추가 비용 없음) ──
                     _conf_list = (st.session_state.get("continuity_reports") or {}).get(ep_write)
                     if _conf_list:

@@ -58,8 +58,10 @@ v3.8.3: 버전 번호만 갱신 (main.py 바이블 구조 정규화)
 v3.9.0: build_episode_summary_prompt(fact_ledger=) → [요약][새 확정 사실][충돌] · parse_summary_output ·
         format_fact_ledger · build_episode_trim_prompt · 집필/플롯 프롬프트에 사실 대장 주입 ·
         분량 지시 정정('씬당 1,200~1,700자 × 3~4씬 = 최대 6,500자'가 상한 5,500자와 충돌)
-v3.9.1: 버전 번호만 갱신 (main.py — 프로젝트 불러오기 후 직접 입력 양식이 빈 값으로 남아
-        저장 시 주인공·시리즈 포맷이 지워지던 사고 수정)
+v3.9.1: main.py — 프로젝트 불러오기 후 직접 입력 양식이 빈 값으로 남아 저장 시 주인공·
+        시리즈 포맷이 지워지던 사고 수정
+        · 충돌 검사 기준 강화: 양쪽 모두 실제로 적힌 문장일 때만, 추측·'확인 불가'·개그·시늉 제외,
+          최대 5줄 + parse_summary_output에서 추측성 항목 걸러냄 (실주행 EP4: 5건 중 4건이 잡음)
 © 2026 BLUE JEANS PICTURES
 """
 
@@ -4767,6 +4769,10 @@ def build_episode_summary_prompt(episode_text, episode_number, fact_ledger=""):
 - 이번 원고 안에서 서로 맞지 않는 사실, 또는 기존 대장과 맞지 않는 사실만
 - 형식: - "원고 인용(짧게)" ↔ "맞지 않는 쪽(원고 인용 또는 대장 항목)" : 무엇이 충돌하는지 한 줄
 - 사소한 문체 문제·취향 문제는 쓰지 않는다. 사실이 서로 맞지 않을 때만
+- 양쪽 모두 원고나 대장에 실제로 적힌 문장이어야 한다. "대장에 없음", "확인 불가",
+  "~에 따라 충돌 가능", "불분명" 같은 추측·확인 요청은 충돌이 아니다 (쓰지 않는다)
+- 시간 흐름이 조금 모호한 것, 의도된 개그·비유·시늉, 인물의 거짓말·착각·허세는 충돌이 아니다
+- 확실한 것만, 최대 5줄
 - 없으면 "- 없음"
 """.strip()
 
@@ -4799,7 +4805,11 @@ def parse_summary_output(raw):
         return out
 
     summary = sec.get("요약", "").strip() or text[:300]
-    return summary, _items(sec.get("새 확정 사실"))[:8], _items(sec.get("충돌"))[:10]
+    # v3.9.1: 근거 없는 추측성 '충돌'은 버린다 (실주행 EP4: 5건 중 4건이 '대장 없음·확인 불가' 류)
+    _speculative = ("확인 불가", "확인할 수 없", "대장 없음", "대장에 없", "근거가 대장에 없",
+                    "충돌 가능", "가능성", "불분명", "모호", "경미")
+    conflicts = [c for c in _items(sec.get("충돌")) if not any(w in c for w in _speculative)]
+    return summary, _items(sec.get("새 확정 사실"))[:8], conflicts[:5]
 
 
 def format_fact_ledger(ledger, upto_ep=None, limit=60):
