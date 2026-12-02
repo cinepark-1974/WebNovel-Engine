@@ -84,6 +84,8 @@ v3.9.1: [실주행 버그] 프로젝트 JSON을 불러온 뒤 STEP 1 직접 입�
           (집필 직후에는 방금 쓴 회차에 머물러 보완·줄이기·AI 지문 점검을 이어서 할 수 있게 함)
         · 📒 앞 회차 사실 대장 채우기 — v3.9.0 이전에 쓴 회차(대장 비어 있음)를 한 번에 채움
           (실주행 EP4 충돌 검사 5건 중 4건이 'EP1~3 대장 없음'에서 나온 추측)
+        · 최소 분량에 100자 이하로 모자라면 '분량 미달' 경고·Opus 보완 버튼 대신 안내만
+          (실주행 EP5: 17자 모자란 원고에 미달 경고)
 © 2026 BLUE JEANS PICTURES
 """
 
@@ -1014,6 +1016,9 @@ def build_project_snapshot():
         else:
             snap[k] = val
     return snap
+
+
+LENGTH_NEAR_MIN = 100   # v3.9.1: 최소 분량에 이만큼 이하로 모자라면 보완 버튼 대신 안내만
 
 
 DIRECT_FORM_KEYS = (
@@ -3849,7 +3854,12 @@ with main_tabs[2]:
                             pass  # 모듈 없으면 조용히 패스
 
                         # 분량 충족 여부 표시
-                        if result_len < min_required:
+                        if 0 < min_required - result_len <= LENGTH_NEAR_MIN:
+                            # v3.9.1: 수십 자 모자란 것은 보완 호출(Opus) 대상이 아님
+                            st.info(f"✅ EP{ep_write} 집필 완료 — {result_len:,}자 "
+                                    f"(최소 {min_required:,}자에 {min_required - result_len}자 모자람 · "
+                                    "보완 없이 진행해도 됩니다. 필요하면 원고 칸에서 한두 문장 보태세요)")
+                        elif result_len < min_required:
                             shortage = min_required - result_len
                             st.error(
                                 f"⚠️ EP{ep_write} 분량 미달: {result_len:,}자 "
@@ -3883,7 +3893,10 @@ with main_tabs[2]:
                     _spec = PLATFORM_LENGTH.get(platform, PLATFORM_LENGTH["카카오페이지"])
                     _cur_len = len(_cur)
                     _backups = st.session_state.setdefault("episode_pre_expand", {})
-                    if _cur_len < _spec["min"]:
+                    if 0 < _spec["min"] - _cur_len <= LENGTH_NEAR_MIN:
+                        st.caption(f"📏 EP{ep_write} {_cur_len:,}자 — 최소 분량에 "
+                                   f"{_spec['min'] - _cur_len}자 모자라지만 보완 호출 없이 진행해도 됩니다.")
+                    elif _cur_len < _spec["min"]:
                         _short = _spec["target"] - _cur_len
                         st.warning(
                             f"⚠️ EP{ep_write} 분량 미달: {_cur_len:,}자 "
