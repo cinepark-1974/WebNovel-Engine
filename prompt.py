@@ -1,5 +1,5 @@
 """
-👖 BLUE JEANS WEB NOVEL ENGINE v3.9.2 — prompt.py
+👖 BLUE JEANS WEB NOVEL ENGINE v3.10.0 — prompt.py
 3단계 파이프라인 (CONCEPT → BUILD-UP → WRITING) + EXTENSION
 Core Arc 완결형 설계 + 인기 대응 확장 모드
 v2.6.4: Context-Aware Description (첫 등장 풀 / 재등장 압축 / 씬 타입 차등)
@@ -67,10 +67,19 @@ v3.9.1: main.py — 프로젝트 불러오기 후 직접 입력 양식이 빈 �
           → 씬 개수별 씬당 분량 + '미달 쪽 실패가 더 잦다' (실주행 EP5~7: 4,983·4,990·4,639자)
 v3.9.2: main.py — 직접 입력 양식 세대 번호 키 · 버전 짝 불일치 알림
         · 충돌 검사 추측 표현 거름 보강 ("충돌 아님", "해당 없음", "~수 있음" — 실주행 EP11·12)
+v3.10.0: [15화 점검 결과 반영]
+        · build_episode_write_prompt(series_repeat_block=) — 회차 간 반복 동작·엔딩 모양 주입
+        · get_secret_stage_block: 다음 단계 비트 앞당김 금지 + 추적자의 의심 표현 제한
+          (실주행 EP15: 25화 예정 '보미가 태오 눈 밑을 가까이서 봄'·'범인처럼 뛰더라'가 15화에)
+        · build_episode_summary_prompt(secret_check=) → [비밀 단계 위반] 구획 · parse_secret_violations ·
+          build_secret_check_text (추가 호출 없음)
+        · 게스트형 배치 규칙 개정: '청크당 최소 15화 새 게스트' → 사연 1~2화 · 새 게스트 8~12화 ·
+          끝난 게스트는 배경 · 이름 겹침 금지 (실주행 15화에 새 부원 15명, 한다온/강다온)
+        · 시리즈 포맷 블록: 지난 게스트는 회차당 최대 2명만 짧게
 © 2026 BLUE JEANS PICTURES
 """
 
-ENGINE_VERSION = "v3.9.2"
+ENGINE_VERSION = "v3.10.0"
 ENGINE_BUILD_DATE = "2026-12-02"
 
 # v3.6.0: 프롬프트 캐싱 분리 표식.
@@ -720,6 +729,8 @@ def get_series_format_block(concept):
             f"사연 회차 구성: {tpl}",
             "★ 메인 축(비밀·로맨스)은 매 회차 반드시 한 걸음 움직인다. 사연만 있고 메인 축이 멈춘 회차 금지.",
             "★ 게스트의 사연은 그 회차 안에서 웃음과 결말(순위 확정)을 낸다. 다음 사연으로 질질 끌지 않는다.",
+            "★ 지난 사연의 게스트는 배경으로 물러난다. 대사 있는 인물은 고정 출연진(주인공·상대역·창립 멤버)과 "
+            "이번 사연 게스트 중심이고, 지난 게스트는 회차당 최대 2명만 짧게 나온다 (v3.10.0 · 실주행 15화에 새 부원 15명).",
             "",
         ]
     devices = [d for d in (sf.get("format_devices") or []) if isinstance(d, dict) and d.get("name")]
@@ -781,6 +792,15 @@ def get_secret_stage_block(concept, ep):
             f"이번 회차에 허용되는 것: {cur.get('allowed', '')}",
             f"아직 절대 드러나면 안 되는 것: {cur.get('forbidden', '')}",
         ]
+        # v3.10.0 — 다음 단계 비트를 앞당겨 쓰는 문제 (실주행 EP15: 25화 예정인 '보미가 태오의
+        #   눈 밑을 가까이서 봄'·'태오 의심'이 15화에 먼저 나옴. 금지 문구만으로는 막히지 않았음)
+        _stages = [x for x in (st_.get("stages") or []) if isinstance(x, dict)]
+        if cur in _stages and _stages.index(cur) + 1 < len(_stages):
+            nxt = _stages[_stages.index(cur) + 1]
+            lines.append(f"다음 단계(EP{nxt.get('ep_range', '')} '{nxt.get('stage', '')}')에서 처음 나올 것 — "
+                         f"이번 회차에 앞당겨 쓰지 않는다 (암시·농담·내면 독백으로도 · 이번 회차 플롯에 적힌 것만 예외): "
+                         f"{nxt.get('allowed', '')}")
+        lines.append("추적하는 사람이 숨기는 사람을 의심하는 말·시선·메모는 현재 단계 '허용'에 적힌 만큼만 쓴다.")
     if reveal and ep < int(reveal) and st_.get("leak_phrases"):
         lines.append("누설 금지 표현 (다른 인물의 대사에 나오면 안 됨 · 시점 인물의 내면 독백은 허용): "
                      + ", ".join(st_["leak_phrases"]))
@@ -3281,12 +3301,18 @@ def build_core_arc_prompt(concept_card, core_eps=50, producer_note="",
     guest_rule = ""
     if guest_mode:
         # v3.8.0 — 실제 생성 결과에서 게스트 사연 회차가 일부(3~4개)에 그친 문제 보정
+        # v3.10.0 — 반대로 '최소 15화' 규칙 때문에 실주행 EP1~15에 새 부원이 15명 들어와
+        #   창립 멤버(세라·하늘) 비중이 줄고 인물 수를 독자가 따라가기 어려워짐 → 사연 단위·상한·퇴장 규칙
+        guest_unit = _series_format(concept_card).get("guest_unit") or "1~2화"
         guest_rule = f"""
-[★ 게스트형 배치 규칙 — v3.8.0]
-- 이 청크 25화 중 최소 15화는 새 게스트(새 인물)의 사연이 들어오는 회차로 설계한다.
-- 게스트 사연 회차도 메인 축(비밀·로맨스)을 반드시 한 걸음 움직인다. 게스트 사연이 메인 축의 단서·계기가 되게 묶는다.
-- 사연 없는 회차(메인 축 집중 회차)는 과금 관문·폭로 직전처럼 결정적 회차에만 둔다.
-- 게스트는 회차마다 다른 인물. 이름과 '차인 사연' 한 줄을 guest 필드에 쓴다.
+[★ 게스트형 배치 규칙 — v3.10.0]
+- 사연 하나는 {guest_unit} 분량이다. 새 게스트가 들어오는 회차는 이 청크 25화 중 8~12화로 한다.
+  나머지 회차는 같은 사연의 2화째, 기존 부원의 사연 재점화, 메인 축(비밀·로맨스) 집중 회차로 채운다.
+- 게스트 사연 회차도 메인 축을 반드시 한 걸음 움직인다. 게스트 사연이 메인 축의 단서·계기가 되게 묶는다.
+- 사연이 끝난 게스트는 배경으로 물러난다 (대사 있는 고정 출연은 청크당 최대 2명만 승격).
+  고정 출연진(주인공·상대역·창립 멤버)이 회차마다 중심에 남게 한다.
+- 게스트 이름은 기존 인물·앞선 게스트와 성도 이름도 겹치지 않게 한다 (예: '한다온'이 있으면 '강다온' 금지).
+- guest 필드에는 새 게스트면 '이름: 차인 사연 한 줄', 이어지는 회차면 '(이어서) 이름', 없으면 '없음'.
 """
 
     # 19금 관능 스케줄 지시 (첫 청크에서만 전체 스케줄 생성)
@@ -4444,7 +4470,9 @@ def build_episode_write_prompt(episode_plot, characters, style_dna,
                                # v3.8.2 — 직전 회차 서술 인칭 (자동 감지값)
                                prev_narration_person=None,
                                # v3.9.0 — 앞 회차 원고에서 확정된 사실 (요약 호출이 자동 축적)
-                               fact_ledger=""):
+                               fact_ledger="",
+                               # v3.10.0 — 회차 간 반복 동작·엔딩 모양 (ai_tells.build_series_repeat_block)
+                               series_repeat_block=""):
     """회차 원고 집필.
     
     v2.6.4: 컨텍스트 인식 묘사 (첫 등장 풀/재등장 압축/씬 타입 차등)
@@ -4593,6 +4621,7 @@ def build_episode_write_prompt(episode_plot, characters, style_dna,
 {intimacy_directive}
 
 {prev_ai_feedback}
+{series_repeat_block}
 
 {secret_stage_block}
 
@@ -4747,7 +4776,7 @@ def build_quality_check_prompt(episode_text, episode_number, characters,
 }}""".strip()
 
 
-def build_episode_summary_prompt(episode_text, episode_number, fact_ledger=""):
+def build_episode_summary_prompt(episode_text, episode_number, fact_ledger="", secret_check=""):
     """완료 회차 요약 + 확정 사실 대장 + 설정 충돌 검사 (v3.9.0 — 추가 호출 없이 같은 요약 호출에서).
 
     출력은 [요약] [새 확정 사실] [충돌] 세 구획. parse_summary_output()으로 나눈다.
@@ -4782,7 +4811,15 @@ def build_episode_summary_prompt(episode_text, episode_number, fact_ledger=""):
 - 시간 흐름이 조금 모호한 것, 의도된 개그·비유·시늉, 인물의 거짓말·착각·허세는 충돌이 아니다
 - 확실한 것만, 최대 5줄
 - 없으면 "- 없음"
-""".strip()
+""".strip() + (f"""
+
+[비밀 단계 위반]
+{secret_check}
+- 위 단계표와 비교해, 이번 원고가 '아직 드러나면 안 되는 것'을 드러냈거나 '다음 단계에서 처음 나올 것'을
+  앞당겨 쓴 곳만 쓴다 (작가가 짠 플롯·클리프행어로 의도된 다리 놓기는 제외).
+  형식: - "원고 인용(짧게)" : 어느 단계의 무엇을 어겼는지 한 줄
+- 단계에서 허용한 것은 쓰지 않는다. 추측은 쓰지 않는다. 최대 3줄
+- 없으면 '- 없음'""" if secret_check else "")
 
 
 def parse_summary_output(raw):
@@ -4796,7 +4833,7 @@ def parse_summary_output(raw):
     text = raw.strip()
     if "[요약]" not in text:
         return text, [], []
-    parts = _re.split(r"^\s*\[(요약|새 확정 사실|충돌)\]\s*$", text, flags=_re.M)
+    parts = _re.split(r"^\s*\[(요약|새 확정 사실|충돌|비밀 단계 위반)\]\s*$", text, flags=_re.M)
     sec = {}
     for i in range(1, len(parts) - 1, 2):
         sec[parts[i]] = parts[i + 1].strip()
@@ -4825,6 +4862,31 @@ def parse_summary_output(raw):
         if c and not any(w in c for w in _speculative):
             conflicts.append(c)
     return summary, _items(sec.get("새 확정 사실"))[:8], conflicts[:5]
+
+
+def parse_secret_violations(raw):
+    """요약 응답의 [비밀 단계 위반] 구획 → 줄 목록 (v3.10.0)."""
+    import re as _re
+    if not raw or "[비밀 단계 위반]" not in raw:
+        return []
+    block = raw.split("[비밀 단계 위반]", 1)[1]
+    block = _re.split(r"^\s*\[(요약|새 확정 사실|충돌)\]\s*$", block, flags=_re.M)[0]
+    out = []
+    for ln in block.split("\n"):
+        ln = ln.strip()
+        if not ln.startswith(("-", "•", "·")):
+            continue
+        ln = ln.lstrip("-•· ").strip()
+        if ln and ln not in ("없음", "(없음)", "없음.") and not any(
+                w in ln for w in ("위반 아님", "허용 범위", "해당 없음", "수 있음")):
+            out.append(ln)
+    return out[:3]
+
+
+def build_secret_check_text(concept, ep):
+    """요약 호출용 비밀 단계 비교 기준 (현재 단계 + 다음 단계). 비밀이 없으면 ''. (v3.10.0)"""
+    blk = get_secret_stage_block(concept, ep)
+    return blk
 
 
 def format_fact_ledger(ledger, upto_ep=None, limit=60):

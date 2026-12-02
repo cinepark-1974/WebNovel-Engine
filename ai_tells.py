@@ -291,6 +291,118 @@ FINAL_CRAFT_CHECK = """[출력 직전 최종 점검 — 가장 마지막에 읽�
 5. 분량이 모자라면 묘사를 늘리지 말고, 플롯 안에서 대사를 한 번 더 주고받게 한다."""
 
 
+# ══════════════════════════════════════════════
+# v3.10.0 — 회차 간 반복 (시리즈 단위 습관 동작 · 엔딩 모양)
+#   실주행 EP1~15: 회차 안 A23은 100점인데, 회차를 건너
+#   '보미가 마커 뚜껑을 이로 물었다'(10개 회차), '안경 없는 콧등을 밀어 올렸다'(8개 회차),
+#   '보미가 책상을 두드렸다'(9개 회차)가 반복되고, 엔딩 15개 중 7개가 '손·펜이 멈추는' 정지 컷.
+#   회차 하나만 보는 검사로는 안 잡힘 → 앞 회차들을 함께 보고 다음 회차 프롬프트에 넣는다. (무비용)
+# ══════════════════════════════════════════════
+_SERIES_STOP_GRAMS = ("있었다", "했다.", "였다.", "이었다", "말했다", "물었다.", "대답했")
+
+
+def detect_series_repeats(episodes: dict, upto_ep: int, window: int = 5, min_eps: int = 3,
+                          gram: int = 9, top_n: int = 8, exempt=None) -> list:
+    """upto_ep 직전 window개 회차의 지문에서 min_eps개 이상 회차에 나온 구절 (무비용).
+
+    Returns: [{"phrase": 구절, "eps": [회차...]}]  — 겹치는 구절은 가장 많이 나온 하나만.
+    """
+    eps = {}
+    for k, v in (episodes or {}).items():
+        try:
+            k = int(k)
+        except (TypeError, ValueError):
+            continue
+        if upto_ep - window <= k < upto_ep and v:
+            eps[k] = v
+    if len(eps) < min_eps:
+        return []
+    where = {}
+    example = {}
+    for k, text in eps.items():
+        seen = set()
+        for _, ln in _body_lines(text):
+            s = re.sub(r"\s+", " ", ln.strip())
+            for i in range(0, max(0, len(s) - gram + 1)):
+                g = s[i:i + gram]
+                if len(re.findall(r"[가-힣]", g)) >= gram - 3:
+                    seen.add(g)
+                    example.setdefault(g, (s, i))
+        for g in seen:
+            where.setdefault(g, set()).add(k)
+    cands = [(g, sorted(e)) for g, e in where.items() if len(e) >= min_eps]
+    # 흔한 서술 어미만으로 된 구절('~하고 있었다.')은 습관 동작이 아님
+    cands = [(g, e) for g, e in cands if not any(g.strip().startswith(w) or g.strip() == w
+                                                  for w in _SERIES_STOP_GRAMS)]
+    cands.sort(key=lambda x: (-len(x[1]), x[0]))
+    out = []
+    for g, e in cands:
+        core = _snap_words(*example[g], gram) if g in example else g.strip(" .,")
+        if exempt and any(k and k in core for k in exempt):  # 포맷 장치(드럼롤 등)는 반복이 정상
+            continue
+        line = example.get(g, ("", 0))[0]
+        if any(core in o["phrase"] or o["phrase"] in core or _overlap(core, o["phrase"], 4)
+               or (line and line == o["_line"]) for o in out):
+            continue
+        out.append({"phrase": core, "eps": e, "_line": line})
+        if len(out) >= top_n:
+            break
+    for o in out:
+        o.pop("_line", None)
+    return out
+
+
+def _snap_words(line: str, i: int, gram: int) -> str:
+    """잘린 n글자 조각을 어절 경계까지 넓힌다 ('미가 책상을 두드' → '보미가 책상을 두드렸다')."""
+    a, b = i, i + gram
+    while a > 0 and line[a - 1] != " ":
+        a -= 1
+    while b < len(line) and line[b] not in " .,!?…":
+        b += 1
+    return line[a:b].strip(" .,")
+
+
+def _overlap(a: str, b: str, k: int = 6) -> bool:
+    """두 구절이 k글자 이상 이어서 겹치는지 (같은 동작의 앞뒤 조각 묶기)."""
+    for i in range(0, max(0, len(a) - k + 1)):
+        if a[i:i + k] in b:
+            return True
+    return False
+
+
+def recent_endings(episodes: dict, upto_ep: int, window: int = 5, n_lines: int = 2) -> list:
+    """직전 window개 회차의 마지막 n_lines줄 (빈 줄 제외). [(회차, '줄 / 줄')]"""
+    out = []
+    for k in range(max(1, upto_ep - window), upto_ep):
+        text = (episodes or {}).get(k) or (episodes or {}).get(str(k))
+        if not text:
+            continue
+        lines = [ln.strip() for ln in text.strip().split("\n") if ln.strip()]
+        if lines:
+            out.append((k, " / ".join(lines[-n_lines:])))
+    return out
+
+
+def build_series_repeat_block(episodes: dict, ep_number: int, exempt=None) -> str:
+    """다음 회차 집필 프롬프트용: 회차 간 반복 동작 + 최근 엔딩 모양. 비어 있으면 ''."""
+    reps = detect_series_repeats(episodes, ep_number, exempt=exempt)
+    ends = recent_endings(episodes, ep_number)
+    if not reps and len(ends) < 3:
+        return ""
+    lines = [f"[회차 간 반복 — 직전 회차들에서 이미 여러 번 쓴 것 · EP{ep_number} 집필 전 확인]"]
+    if reps:
+        lines.append("아래 구절(인물 습관 동작 등)은 최근 회차마다 나왔다. 이번 회차에서는 쓰지 않는다. "
+                     "같은 인물의 버릇을 보여 줘야 하면 새 동작을 만든다.")
+        for r in reps:
+            lines.append(f"- '{r['phrase']}' (EP{', EP'.join(map(str, r['eps']))})")
+    if len(ends) >= 3:
+        lines.append("최근 회차의 마지막 줄들이다. 이번 회차 엔딩은 이들과 모양이 달라야 한다 "
+                     "(손·펜이 멈추는 정지 컷이 이어졌다면 대사·행동·새 정보 공개로 끊는다).")
+        for k, e in ends:
+            lines.append(f"- EP{k}: {e}")
+    return "\n".join(lines)
+
+
 def _self_test():
     ai = """차인부
 블루진픽처스
@@ -328,6 +440,12 @@ EP1. 비참 배틀
     assert "A23" in build_ai_tell_rule_block()
     fb = build_ai_tell_feedback_block(r1, 1)
     assert "정적이 흘렀다" in fb
+    _eps = {k: f"EP{k}. 제목\n\n보미가 마커 뚜껑을 이로 물었다.\n태오는 사과 {k}개를 셌다.\n\"대사 {k}\"\n태오의 펜이 장부 위에서 멈췄다."
+            for k in range(1, 6)}
+    _r = detect_series_repeats(_eps, 6)
+    assert any("뚜껑을 이로" in x["phrase"] for x in _r), _r
+    assert all("대사" not in x["phrase"] for x in _r)
+    assert "EP5" in build_series_repeat_block(_eps, 6)
     assert build_ai_tell_feedback_block(r2, 1) == ""
     return r1, r2
 

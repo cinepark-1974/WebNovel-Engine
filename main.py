@@ -1,5 +1,5 @@
 """
-👖 BLUE JEANS WEB NOVEL ENGINE v3.9.2 — main.py
+👖 BLUE JEANS WEB NOVEL ENGINE v3.10.0 — main.py
 3단계 파이프라인 (CONCEPT → BUILD-UP → WRITING) + EXTENSION
 Core Arc 완결형 설계 + 인기 대응 확장 모드
 v3.0: Phase A 데이터 모듈 통합 (motifs/character/market/strategy)
@@ -98,6 +98,12 @@ v3.9.2: [배포 후 실주행] v3.9.1의 양식 초기화가 실제 브라우저
         카드가 바뀌면 새 칸으로 다시 만듦
         · GitHub 반영 시 main.py만 새로 읽히고 prompt.py는 옛 것이 남는 현상 → 버전 짝 불일치 알림
           (Manage app → Reboot app 안내)
+v3.10.0: [15화 점검 결과 반영]
+        · 🔁 회차 간 반복 — 앞 5회차 지문에 3번 이상 나온 동작(실주행: '마커 뚜껑을 이로 물었다' 10개 회차,
+          '안경 없는 콧등을 밀어 올렸다' 8개 회차)과 최근 엔딩 모양(15개 중 7개가 손·펜이 멈추는 컷)을
+          다음 회차 프롬프트에 넣어 피하게 함 + 원고 영역에 표시 (무비용 · 포맷 장치 낱말은 제외)
+        · 🔐 비밀 단계 위반 — 요약 호출에서 단계표와 대조 (추가 호출 없음), 이전 회차는 점검 버튼(1회)
+        · 게스트 과밀 방지 규칙 (prompt.py 참조)
 © 2026 BLUE JEANS PICTURES
 """
 
@@ -134,6 +140,7 @@ from prompt import (
     is_minor_cast, format_device_keywords, detect_secret_leaks,
     detect_narration_person,  # v3.8.2
     parse_summary_output, format_fact_ledger, build_episode_trim_prompt,  # v3.9.0
+    parse_secret_violations, build_secret_check_text,  # v3.10.0
     # v3.0 Phase D — 기획서 자동 변환
     build_brief_to_seed_prompt, build_brief_episode_extraction_prompt,
 )
@@ -360,6 +367,11 @@ try:
 except ImportError:
     detect_ai_tells = None
     build_ai_tell_feedback_block = lambda *a, **kw: ""
+try:  # v3.10.0 회차 간 반복
+    from ai_tells import detect_series_repeats, build_series_repeat_block
+except ImportError:
+    detect_series_repeats = lambda *a, **kw: []
+    build_series_repeat_block = lambda *a, **kw: ""
 
 # ══════════════════════════════════════════════
 # Brand Header
@@ -368,7 +380,7 @@ render_header("WEB NOVEL ENGINE", tagline="SERIALIZED WEB NOVEL")
 
 # v3.9.2: Streamlit Cloud는 GitHub 반영 시 main.py만 새로 읽고, 이미 불러온 prompt.py 등은 옛 것을
 #   그대로 쓰는 경우가 있음 (실주행: main은 v3.9.1, 푸터는 v3.9.0). 짝이 안 맞으면 알림.
-MAIN_VERSION = "v3.9.2"
+MAIN_VERSION = "v3.10.0"
 try:
     from prompt import ENGINE_VERSION as _PV
 except ImportError:
@@ -910,6 +922,7 @@ defaults = {
     # v3.9.0 — 확정 사실 대장 · 회차별 설정 충돌
     "fact_ledger": [],                   # [{ep, fact}]
     "ledger_backfilled": [],             # v3.9.1 대장 채우기를 마친 회차
+    "secret_reports": {},                # v3.10.0 회차별 비밀 단계 위반
     "continuity_reports": {},            # {ep: [충돌 설명]}
     "effort_episode": "low",             # 본문 집필(Opus) 추론 강도 (v3.8.0: low 기본)
     "effort_other": "low",               # 그 밖의 호출(Sonnet) 추론 강도
@@ -1059,6 +1072,7 @@ PROJECT_KEYS = [
     "fact_ledger",          # v3.9.0
     "ledger_backfilled",    # v3.9.1
     "continuity_reports",   # v3.9.0
+    "secret_reports",       # v3.10.0
 ]
 
 
@@ -1131,7 +1145,8 @@ def restore_project_snapshot(snap):
             continue
         val = snap[k]
         # episodes_*, episode_plots는 키를 다시 int로
-        if k in ("episode_plots", "episodes_19", "episodes_15", "episode_summaries", "continuity_reports"):
+        if k in ("episode_plots", "episodes_19", "episodes_15", "episode_summaries", "continuity_reports",
+                 "secret_reports"):
             if isinstance(val, dict):
                 try:
                     val = {int(kk): vv for kk, vv in val.items()}
@@ -3741,6 +3756,11 @@ with main_tabs[2]:
                                 fact_ledger=format_fact_ledger(
                                     st.session_state.get("fact_ledger"), upto_ep=ep_write
                                 ),
+                                # v3.10.0: 회차 간 반복 동작·엔딩 모양 (무비용)
+                                series_repeat_block=build_series_repeat_block(
+                                    st.session_state.episodes_19, ep_write,
+                                    exempt=format_device_keywords(concept),
+                                ),
                             ),
                             MAX_TOKENS_EPISODE,
                             system=build_system_prompt(
@@ -3769,6 +3789,7 @@ with main_tabs[2]:
                             build_episode_summary_prompt(
                                 result, ep_write,
                                 fact_ledger=format_fact_ledger(_ledger, upto_ep=ep_write),
+                                secret_check=build_secret_check_text(concept, ep_write),  # v3.10.0
                             ),
                             MAX_TOKENS_ANALYSIS,
                             label=f"EP{ep_write} 요약·사실 대장·충돌 검사",
@@ -3781,6 +3802,8 @@ with main_tabs[2]:
                             + [{"ep": ep_write, "fact": f} for f in _facts]
                         )
                         st.session_state.setdefault("continuity_reports", {})[ep_write] = _conf
+                        st.session_state.setdefault("secret_reports", {})[ep_write] = \
+                            parse_secret_violations(summary_raw)  # v3.10.0
                         
                         # ★ v3.0+ 회차마다 즉시 백업 다운로드 버튼 노출
                         # 회차 집필이 가장 큰 작업이므로 매 회차 백업 권장
@@ -4098,6 +4121,42 @@ with main_tabs[2]:
                         for _x in _leaks:
                             for _ln in _x.get("lines", []):
                                 st.caption(f"· {_ln}")
+
+                    # ── v3.10.0 비밀 단계 위반 (요약 호출에서 함께 나옴 · 추가 비용 없음) ──
+                    _sv = (st.session_state.get("secret_reports") or {}).get(ep_write)
+                    _sc_text = build_secret_check_text(concept, ep_write)
+                    if _sv is None and _sc_text:
+                        # v3.10.0 이전에 쓴 회차 — 비밀 단계 점검만 따로 (원고·요약·대장은 그대로)
+                        if st.button(f"🔐 EP{ep_write} 비밀 단계 점검 (Sonnet · API 1회 · 원고는 바뀌지 않음)",
+                                     key=f"secret_check_{ep_write}"):
+                            _raw_sc = call_claude(
+                                build_episode_summary_prompt(_cur, ep_write, secret_check=_sc_text),
+                                MAX_TOKENS_ANALYSIS, label=f"EP{ep_write} 비밀 단계 점검",
+                            )
+                            if _raw_sc:
+                                st.session_state.setdefault("secret_reports", {})[ep_write] = \
+                                    parse_secret_violations(_raw_sc)
+                                st.rerun()
+                    elif _sv == [] and _sc_text:
+                        st.caption(f"🔐 EP{ep_write} 비밀 단계 위반 없음")
+                    if _sv:
+                        with st.expander(f"🔐 비밀 단계 위반 {len(_sv)}건 — EP{ep_write} "
+                                         "(아직 드러나면 안 되는 것·다음 단계 비트를 앞당긴 곳)", expanded=True):
+                            st.caption("STEP 1 시리즈 포맷의 비밀 노출 단계표와 비교한 결과입니다. "
+                                       "원고는 바뀌지 않았습니다. 고칠지는 작가가 정합니다.")
+                            for _x in _sv:
+                                st.markdown(f"- {_x}")
+
+                    # ── v3.10.0 회차 간 반복 — 앞 회차들에 이미 나온 습관 동작이 이번 회차에도 (무비용) ──
+                    _sr = [r for r in detect_series_repeats(st.session_state.episodes_19, ep_write,
+                                                 exempt=format_device_keywords(concept))
+                           if r["phrase"] in _cur]
+                    if _sr:
+                        with st.expander(f"🔁 회차 간 반복 {len(_sr)}개 — 앞 회차들에서 이미 여러 번 쓴 동작이 EP{ep_write}에도 있음"):
+                            st.caption("회차 하나만 보면 문제없지만, 연재로 이어 읽으면 같은 버릇이 반복돼 보입니다. "
+                                       "다음 회차 집필 때는 자동으로 피하도록 지시가 들어갑니다.")
+                            for _r in _sr:
+                                st.markdown(f"- '{_r['phrase']}' — EP{', EP'.join(map(str, _r['eps']))}에 이어 EP{ep_write}에도")
 
                     # ── v3.6.1 AI 문체 검사 (A23) — 집필 직후 자동 · 무비용 ──
                     if detect_ai_tells:
