@@ -1,5 +1,5 @@
 """
-👖 BLUE JEANS WEB NOVEL ENGINE v3.6.1 — main.py
+👖 BLUE JEANS WEB NOVEL ENGINE v3.7.0 — main.py
 3단계 파이프라인 (CONCEPT → BUILD-UP → WRITING) + EXTENSION
 Core Arc 완결형 설계 + 인기 대응 확장 모드
 v3.0: Phase A 데이터 모듈 통합 (motifs/character/market/strategy)
@@ -42,6 +42,13 @@ v3.6.1: [문장 품질 · AI 문체 차단 설계]
         · 직전 회차 검출 결과를 다음 회차 프롬프트에 자동 주입 (추가 호출 없음)
         · AI 문체 교정 제안: 검출된 줄만 보내 대안 받기 → 작가가 체크한 항목만 적용 · 되돌리기
         · 본문 집필(Opus) 추론 강도 기본값 low → medium (문장 품질 우선)
+v3.7.0: [코미디 패치 — 「차인부」 대응]
+        · STEP 1 "🎭 시리즈 포맷" 칸 신설: 회차 포맷(연속형/게스트형) · 포맷 장치 ·
+          시점 인물 · 미성년 주요 인물 · 비밀 노출 단계(단계표·폭로 회차·누설 금지 표현)
+        · 컨셉 카드 저장 시 폼에 없는 필드(serial_config 등) 보존 (이전: 덮어써서 유실)
+        · 미성년 작품은 수위 모드와 무관하게 15금 집필 고정
+        · 포맷 장치 키워드는 반복 검사·자동 정리에서 제외
+        · 비밀 누설 검사: 폭로 회차 전 다른 인물의 대사에 누설 금지 표현이 나오면 경고 (무비용)
 © 2026 BLUE JEANS PICTURES
 """
 
@@ -74,6 +81,8 @@ from prompt import (
     build_validation_prompt, build_episode_redo_prompt,
     build_episode_expand_prompt,  # v3.5.1
     build_ai_tell_fix_prompt,     # v3.6.1
+    # v3.7.0 — 시리즈 포맷 · 미성년 보호 · 비밀 누설 검사
+    is_minor_cast, format_device_keywords, detect_secret_leaks,
     # v3.0 Phase D — 기획서 자동 변환
     build_brief_to_seed_prompt, build_brief_episode_extraction_prompt,
 )
@@ -1612,6 +1621,87 @@ with main_tabs[0]:
             romance_q = st.text_input("시즌 질문 — 로맨스 축", value=sq.get("romance", ""))
             mystery_q = st.text_input("시즌 질문 — 미스터리 축", value=sq.get("mystery", ""))
 
+        # ── v3.7.0 시리즈 포맷 (게스트형 회차 · 포맷 장치 · 비밀 노출 단계 · 미성년 보호) ──
+        sf = card.get("series_format", {}) or {}
+        st_track = sf.get("secret_track", {}) or {}
+        with st.expander("🎭 시리즈 포맷 (v3.7.0) — 게스트형 회차 · 포맷 장치 · 비밀 노출 단계",
+                         expanded=bool(sf)):
+            st.caption("비워 두면 기존 연속형 작품과 똑같이 동작합니다. "
+                       "여기 넣은 내용은 Core Arc·회차 플롯·본문 집필 프롬프트에 모두 들어갑니다.")
+            c_sf1, c_sf2 = st.columns(2)
+            with c_sf1:
+                sf_type = st.selectbox("회차 포맷", ["연속형", "게스트형"],
+                                       index=1 if sf.get("episode_type") == "게스트형" else 0,
+                                       key="sf_type")
+                sf_unit = st.text_input("사연 1개 분량 (게스트형)", value=sf.get("guest_unit", "1~2화"),
+                                        key="sf_unit")
+                sf_pov = st.text_input("시점 인물", value=sf.get("pov_character", ""), key="sf_pov",
+                                       placeholder="예: 태오 — 룰의 '여주' 지시를 이 인물에게 적용")
+                sf_minor = st.checkbox("미성년 주요 인물 (고등학생 등) — 19금 관능 룰 전면 차단",
+                                       value=bool(sf.get("minor_cast")), key="sf_minor")
+            with c_sf2:
+                sf_tpl = st.text_area("사연 회차 구성", value=sf.get("episode_template", ""), height=68,
+                                      key="sf_tpl",
+                                      placeholder="예: 새 부원 사연 → 비참 배틀 → 순위 변동 → 태오 정체 한 걸음")
+                sf_dev_text = st.text_area(
+                    "포맷 장치 (한 줄에 하나: 이름 | 규칙 | 빈도)",
+                    value="\n".join(f"{d.get('name','')} | {d.get('rule','')} | {d.get('frequency','')}"
+                                    for d in sf.get("format_devices", []) if isinstance(d, dict)),
+                    height=100, key="sf_devices",
+                    placeholder="비참 배틀 | 가장 비참하게 차인 사람이 부장, 소파 차지 | 사연마다",
+                )
+            st.markdown("**비밀 노출 단계** — 주인공이 숨기는 비밀이 언제, 얼마나 드러나는지")
+            c_st1, c_st2 = st.columns(2)
+            with c_st1:
+                st_secret = st.text_input("비밀", value=st_track.get("secret", ""), key="st_secret")
+                st_holder = st.text_input("숨기는 사람", value=st_track.get("holder", ""), key="st_holder")
+                st_seeker = st.text_input("추적하는 사람", value=st_track.get("seeker", ""), key="st_seeker")
+                st_reveal = st.number_input("완전 폭로 회차 (0 = 미정)", min_value=0, max_value=300,
+                                            value=int(st_track.get("reveal_ep") or 0), key="st_reveal")
+            with c_st2:
+                st_stage_text = st.text_area(
+                    "단계표 (한 줄에 하나: 회차범위 | 단계 | 허용 | 금지)",
+                    value="\n".join(f"{x.get('ep_range','')} | {x.get('stage','')} | {x.get('allowed','')} | {x.get('forbidden','')}"
+                                    for x in st_track.get("stages", []) if isinstance(x, dict)),
+                    height=120, key="st_stages",
+                )
+                st_leak_text = st.text_input("누설 금지 표현 (쉼표 구분)",
+                                             value=", ".join(st_track.get("leak_phrases", [])), key="st_leaks")
+
+        def _rows(text, n):
+            out = []
+            for ln in (text or "").split("\n"):
+                if not ln.strip():
+                    continue
+                cells = [c.strip() for c in ln.split("|")] + [""] * n
+                out.append(cells[:n])
+            return out
+
+        series_format_new = {}
+        if (sf_type == "게스트형" or sf_dev_text.strip() or st_secret.strip()
+                or sf_pov.strip() or sf_minor):
+            series_format_new = {
+                "episode_type": sf_type,
+                "guest_unit": sf_unit,
+                "episode_template": sf_tpl,
+                "format_devices": [{"name": a, "rule": b, "frequency": c}
+                                   for a, b, c in _rows(sf_dev_text, 3) if a],
+                "pov_character": sf_pov,
+                "minor_cast": sf_minor,
+                "secret_track": {
+                    "secret": st_secret, "holder": st_holder, "seeker": st_seeker,
+                    "reveal_ep": int(st_reveal) or None,
+                    "stages": [{"ep_range": a, "stage": b, "allowed": c, "forbidden": d}
+                               for a, b, c, d in _rows(st_stage_text, 4) if a],
+                    "leak_phrases": [x.strip() for x in st_leak_text.split(",") if x.strip()],
+                },
+            }
+            # 기존 카드의 장치별 keywords 등 화면에 없는 세부 필드 보존
+            _old_dev = {d.get("name"): d for d in sf.get("format_devices", []) if isinstance(d, dict)}
+            for d in series_format_new["format_devices"]:
+                if d["name"] in _old_dev:
+                    d.update({k: v for k, v in _old_dev[d["name"]].items() if k not in d})
+
         valid_tags = list(WEB_NOVEL_FORMULAS.keys())
         raw_tags = card.get("formula_tags", [])
         safe_default_tags = [t for t in raw_tags if t in valid_tags]
@@ -1726,7 +1816,10 @@ with main_tabs[0]:
 
         if st.button("✅ 직접 입력 컨셉 카드 저장", key="save_direct"):
             empathy_list = [x.strip() for x in empathy_text.split(",") if x.strip()]
+            # v3.7.0: 폼에 없는 필드(serial_config 등)는 기존 카드에서 보존
             st.session_state.concept_card = {
+                **card,
+                "series_format": series_format_new,
                 "title": title, "genre": genre, "logline": logline,
                 "formula_tags": tags,
                 "primary_motif": primary_motif,
@@ -3083,6 +3176,8 @@ with main_tabs[2]:
                 st.warning(f"EP{ep_write} 플롯이 없습니다. STEP 2 → 회차 플롯에서 먼저 설계하세요.")
             else:
                 write_rating = "19" if "19" in rating_mode else "15"
+                if is_minor_cast(concept):  # v3.7.0 — 미성년 작품은 15금 고정
+                    write_rating = "15"
 
                 if st.button(f"✍️ EP{ep_write} 집필 시작 ({write_rating}금) · API 2회 (Opus 본문 + Sonnet 요약)", type="primary"):
                     plot_text = json.dumps(st.session_state.episode_plots[ep_write], ensure_ascii=False, indent=2)
@@ -3293,7 +3388,7 @@ with main_tabs[2]:
                                 generate_repetition_report,
                             )
                             
-                            detection = detect_repetitions(result)
+                            detection = detect_repetitions(result, exempt=format_device_keywords(concept))  # v3.7.0
                             auto_count = len(detection.get("auto_clean_targets", []))
                             review_count = len(detection.get("review_targets", []))
                             
@@ -3373,6 +3468,7 @@ with main_tabs[2]:
                                         _paras, shortage=_short,
                                         min_len=_spec["min"], target_len=_spec["target"],
                                         style_dna=st.session_state.style_dna,
+                                        concept=concept,  # v3.7.0
                                     ),
                                     max_tokens=max(3000, int(_short * 1.6)),
                                     system=build_system_prompt(
@@ -3397,14 +3493,14 @@ with main_tabs[2]:
                     #         않았으므로 원고 영역으로 이동. API 호출 없음.
                     try:
                         from repetition_filter import detect_repetitions, auto_clean_safe_repetitions
-                        _det = detect_repetitions(_cur)
+                        _det = detect_repetitions(_cur, exempt=format_device_keywords(concept))
                         _auto_n = len(_det.get("auto_clean_targets", []))
                     except Exception:
                         _auto_n = 0
                     if _auto_n > 0:
                         if st.button(f"🧹 EP{ep_write} 반복 자동 정리 — {_auto_n}곳 (API 호출 없음)",
                                      key=f"clean_rep_v351_{ep_write}"):
-                            _cleaned, _log = auto_clean_safe_repetitions(_cur)
+                            _cleaned, _log = auto_clean_safe_repetitions(_cur, exempt=format_device_keywords(concept))
                             _backups[ep_write] = _cur
                             st.session_state.episodes_19[ep_write] = _cleaned
                             st.success(
@@ -3412,6 +3508,17 @@ with main_tabs[2]:
                                 f"{len(_cur):,} → {len(_cleaned):,}자"
                             )
                             st.rerun()
+                    # ── v3.7.0 비밀 누설 검사 — 폭로 회차 전 누설 금지 표현 (무비용) ──
+                    _leaks = detect_secret_leaks(concept, _cur, ep_write)
+                    if _leaks:
+                        st.error(
+                            f"🔓 EP{ep_write} 비밀 누설 의심 — 폭로 회차 전인데 다른 인물의 대사에 누설 금지 표현이 있습니다: "
+                            + ", ".join(f"'{x['phrase']}' {x['count']}줄" for x in _leaks)
+                        )
+                        for _x in _leaks:
+                            for _ln in _x.get("lines", []):
+                                st.caption(f"· {_ln}")
+
                     # ── v3.6.1 AI 문체 검사 (A23) — 집필 직후 자동 · 무비용 ──
                     if detect_ai_tells:
                         _ai = detect_ai_tells(_cur)

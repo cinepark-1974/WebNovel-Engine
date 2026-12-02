@@ -10,6 +10,7 @@ repetition_filter.py — 회차 본문 반복·중복 자동 탐지·정리 모�
 - 안전한 케이스만 자동 정리 (완전 동일 문장 3회+ 등)
 - 의심스러운 경우는 검토 리포트로 작가에게 표시
 - 작가가 판단하도록 함 (작가의 글쓰기 자유 보장)
+- v3.7.0: exempt 인자 — 포맷 장치 키워드(비참 배틀·드럼롤 등)가 든 반복은 탐지 제외
 
 핵심 함수:
 - detect_repetitions(text)         — 반복 탐지 (자동 정리 대상 + 검토 대상)
@@ -61,8 +62,11 @@ def _is_intentional_short(text: str) -> bool:
 # 반복 탐지
 # ══════════════════════════════════════════════
 
-def detect_repetitions(text: str) -> dict:
+def detect_repetitions(text: str, exempt=None) -> dict:
     """본문에서 반복·중복 패턴 자동 탐지.
+
+    v3.7.0: exempt — 포맷 장치 키워드 목록. 이 키워드가 들어간 반복은 작품의
+            의도된 반복 장치(비참 배틀·드럼롤 등)로 보고 탐지에서 뺀다.
     
     Returns:
         {
@@ -151,6 +155,13 @@ def detect_repetitions(text: str) -> dict:
     
     # ─── 4) 단어 과다 사용 ─────────────────────
     word_overuse = _detect_word_overuse(text)
+
+    # ─── v3.7.0 포맷 장치 예외 ─────────────────
+    if exempt:
+        auto_targets = [t for t in auto_targets if not _touches_exempt(t, exempt)]
+        review_targets = [t for t in review_targets if not _touches_exempt(t, exempt)]
+        word_overuse = [w for w in word_overuse
+                        if not any(_word_in_keyword(w.get("word", ""), k) for k in exempt)]
     
     # ─── 통계 ──────────────────────────
     auto_chars_to_remove = sum(
@@ -173,6 +184,20 @@ def detect_repetitions(text: str) -> dict:
         "review_targets": review_targets,
         "stats": stats,
     }
+
+
+def _touches_exempt(item, exempt) -> bool:
+    """탐지 항목의 문자열 값 중 하나라도 예외 키워드를 포함하면 True."""
+    vals = [v for v in item.values() if isinstance(v, str)]
+    return any(k and k in v for k in exempt for v in vals)
+
+
+def _word_in_keyword(word: str, keyword: str) -> bool:
+    """과다 단어가 포맷 장치 키워드의 일부이거나 키워드를 포함하면 True (예: '비참' ↔ '비참 배틀')."""
+    if not word or not keyword:
+        return False
+    parts = [x for x in keyword.replace("·", " ").split() if len(x) >= 2]
+    return keyword in word or word in keyword or any(p in word for p in parts)
 
 
 def _split_sentences(text: str) -> list:
@@ -336,7 +361,7 @@ def _detect_word_overuse(text: str) -> list:
 # 자동 정리 (안전한 케이스만)
 # ══════════════════════════════════════════════
 
-def auto_clean_safe_repetitions(text: str) -> Tuple[str, dict]:
+def auto_clean_safe_repetitions(text: str, exempt=None) -> Tuple[str, dict]:
     """안전한 반복만 자동 삭제.
     
     Returns:
@@ -345,7 +370,7 @@ def auto_clean_safe_repetitions(text: str) -> Tuple[str, dict]:
     if not text:
         return text, {"removed_count": 0, "removed_chars": 0, "items": []}
     
-    detection = detect_repetitions(text)
+    detection = detect_repetitions(text, exempt=exempt)
     auto_targets = detection["auto_clean_targets"]
     
     if not auto_targets:
@@ -492,6 +517,18 @@ def generate_repetition_report(detection: dict) -> str:
 # ══════════════════════════════════════════════
 # 자가 검증
 # ══════════════════════════════════════════════
+
+def _self_test_exempt():
+    t = ("EP1. 테스트\n\n" + "두구두구두구.\n두구두구두구.\n" + "비참 배틀이 열렸다.\n" * 3
+         + "세라가 웃었다. 하늘도 웃었다. 보미는 웃지 않았다. 태오는 장부를 넘겼다.\n" * 2)
+    base = detect_repetitions(t)
+    ex = detect_repetitions(t, exempt=["두구두구", "비참 배틀"])
+    assert any("두구두구" in str(x) for x in base["auto_clean_targets"]), "기본 탐지는 드럼롤 반복을 잡아야 함"
+    assert not any("두구두구" in str(x) for x in ex["auto_clean_targets"]), "예외 키워드는 탐지 제외"
+    assert any("두구두구" in w.get("word", "") for w in base["stats"].get("word_overuse", [])), "기본 탐지는 과다 단어를 잡아야 함"
+    assert not any("두구두구" in w.get("word", "") for w in ex["stats"].get("word_overuse", [])), "포맷 장치 단어 과다 제외"
+    return True
+
 
 def _self_test():
     """모듈 자가 검증."""

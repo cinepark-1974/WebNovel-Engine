@@ -1,5 +1,5 @@
 """
-👖 BLUE JEANS WEB NOVEL ENGINE v3.6.1 — prompt.py
+👖 BLUE JEANS WEB NOVEL ENGINE v3.7.0 — prompt.py
 3단계 파이프라인 (CONCEPT → BUILD-UP → WRITING) + EXTENSION
 Core Arc 완결형 설계 + 인기 대응 확장 모드
 v2.6.4: Context-Aware Description (첫 등장 풀 / 재등장 압축 / 씬 타입 차등)
@@ -40,10 +40,19 @@ v3.6.1: A23. AI 문체 지문 금지 신설 (ai_tells.build_ai_tell_rule_block �
           + FINAL_CRAFT_CHECK(출력 형식 직전) 주입
         · 15금 변환·핀포인트 재집필·분량 보완 프롬프트에 A23 주입
         · build_ai_tell_fix_prompt 신설 (검출 줄 단위 교정 제안)
+v3.7.0: [코미디 패치]
+        · GENRE_RULES "러브코미디" 신설 + 장르 전용 craft_rules 출력 (A24 코미디 집필 10개 항목)
+        · 시리즈 포맷 블록: get_series_format_block / get_secret_ladder_block /
+          get_secret_stage_block / detect_secret_leaks / format_device_keywords / is_minor_cast
+        · Core Arc·회차 플롯·본문 집필·분량 보완 프롬프트에 시리즈 포맷 주입
+          (게스트형이면 Core Arc 회차별 guest·secret_stage 필드 추가)
+        · MINOR_CAST_GUARD + anti_pattern_for(): 15금·미성년 작품에서 A17·A18 제거,
+          관능 스케줄·수위 지시 차단
+        · '여주' 전제 룰을 시점 인물에게 적용하는 시점 지시
 © 2026 BLUE JEANS PICTURES
 """
 
-ENGINE_VERSION = "v3.6.1"
+ENGINE_VERSION = "v3.7.0"
 ENGINE_BUILD_DATE = "2026-12-02"
 
 # v3.6.0: 프롬프트 캐싱 분리 표식.
@@ -614,6 +623,183 @@ def get_intimacy_schedule_for_ep(intimacy_schedule, ep):
             except ValueError:
                 continue
     return ""
+
+
+# =================================================================
+# [v3.7.0] 시리즈 포맷 — 게스트형 회차 · 포맷 장치 · 비밀 노출 단계 · 미성년 보호
+# 컨셉 카드의 series_format 필드에서 읽는다. 필드가 없으면 모두 빈 문자열 (기존 작품 영향 없음)
+#
+# concept_card["series_format"] = {
+#   "episode_type": "연속형" | "게스트형",
+#   "guest_unit": "1~2화",                     # 사연 1개가 차지하는 회차
+#   "episode_template": "사연 → 비참 배틀 → 순위 변동 → 메인 축 한 걸음",
+#   "format_devices": [{"name": "비참 배틀", "rule": "...", "frequency": "사연마다"}],
+#   "pov_character": "태오",
+#   "minor_cast": True,                        # 미성년 주요 인물 — 관능 룰 전면 차단
+#   "secret_track": {
+#       "secret": "...", "holder": "태오", "seeker": "보미", "reveal_ep": 45,
+#       "stages": [{"ep_range": "1-10", "stage": "...", "allowed": "...", "forbidden": "..."}],
+#       "leak_phrases": ["이별 셔틀"],
+#   },
+# }
+# =================================================================
+def _series_format(concept):
+    sf = (concept or {}).get("series_format") or {}
+    return sf if isinstance(sf, dict) else {}
+
+
+def is_minor_cast(concept):
+    """미성년 주요 인물 작품 여부 — True면 어떤 등급 설정이든 관능 룰을 넣지 않는다."""
+    return bool(_series_format(concept).get("minor_cast"))
+
+
+def format_device_keywords(concept):
+    """반복 검사에서 제외할 포맷 장치 이름·키워드 목록."""
+    out = []
+    for d in _series_format(concept).get("format_devices") or []:
+        if isinstance(d, dict):
+            if d.get("name"):
+                out.append(str(d["name"]).strip())
+            for k in d.get("keywords") or []:
+                if str(k).strip():
+                    out.append(str(k).strip())
+        elif str(d).strip():
+            out.append(str(d).strip())
+    return [k for k in out if k]
+
+
+def _ep_in_range(ep_range, ep):
+    parts = str(ep_range).replace("~", "-").replace("EP", "").replace("ep", "").split("-")
+    try:
+        if len(parts) == 2:
+            return int(parts[0].strip()) <= ep <= int(parts[1].strip())
+        if len(parts) == 1 and parts[0].strip():
+            return int(parts[0].strip()) == ep
+    except ValueError:
+        return False
+    return False
+
+
+MINOR_CAST_GUARD = """[★★★ 미성년 등장인물 보호 — v3.7.0 · 모든 등급 공통 · 해제 불가 ★★★]
+이 작품의 주요 인물은 미성년(고등학생)이다.
+- 성적 접촉·성적 시선·신체 부위를 성적으로 묘사하는 문장 금지
+- 로맨스는 감정·고백·질투·손잡기·포옹까지
+- 19금 관능 지시(A17·A18·수위 스케줄)는 이 작품에 적용하지 않는다"""
+
+
+def get_series_format_block(concept):
+    """모든 회차 공통 블록 — 회차 포맷·포맷 장치·시점·미성년 보호."""
+    sf = _series_format(concept)
+    if not sf:
+        return ""
+    lines = []
+    if sf.get("episode_type") == "게스트형":
+        unit = sf.get("guest_unit") or "1~2화"
+        tpl = sf.get("episode_template") or "새 인물의 사연 → 포맷 장치 작동 → 순위·관계 변동 → 메인 축 한 걸음"
+        lines += [
+            "[회차 포맷 — 게스트형 · v3.7.0]",
+            f"이 작품은 사연 단위로 굴러간다. 사연 1개 = {unit}.",
+            f"사연 회차 구성: {tpl}",
+            "★ 메인 축(비밀·로맨스)은 매 회차 반드시 한 걸음 움직인다. 사연만 있고 메인 축이 멈춘 회차 금지.",
+            "★ 게스트의 사연은 그 회차 안에서 웃음과 결말(순위 확정)을 낸다. 다음 사연으로 질질 끌지 않는다.",
+            "",
+        ]
+    devices = [d for d in (sf.get("format_devices") or []) if isinstance(d, dict) and d.get("name")]
+    if devices:
+        lines.append("[포맷 장치 — 이 작품의 반복 웃음 엔진 · v3.7.0]")
+        lines.append("아래 장치는 회차마다 반복되는 것이 정상이다 (반복 검사 제외). 단 매번 변주해서 판을 키운다.")
+        for d in devices:
+            freq = f" (빈도: {d['frequency']})" if d.get("frequency") else ""
+            lines.append(f"- {d['name']}: {d.get('rule', '')}{freq}")
+        lines.append("")
+    if sf.get("pov_character"):
+        lines += [
+            f"[시점] 시점 인물: {sf['pov_character']}. 룰 본문에 '여주'로 적힌 시점·내면 지시는 시점 인물에게 적용한다.",
+            "",
+        ]
+    if sf.get("minor_cast"):
+        lines += [MINOR_CAST_GUARD, ""]
+    return "\n".join(lines).strip()
+
+
+def get_secret_ladder_block(concept):
+    """비밀 노출 단계 전체 (Core Arc 설계용)."""
+    st_ = _series_format(concept).get("secret_track") or {}
+    if not st_.get("secret"):
+        return ""
+    lines = [
+        "[비밀 노출 단계 — v3.7.0 · Core Arc는 이 단계표를 따른다]",
+        f"비밀: {st_['secret']}",
+        f"숨기는 사람: {st_.get('holder', '')} / 추적하는 사람: {st_.get('seeker', '')}",
+    ]
+    if st_.get("reveal_ep"):
+        lines.append(f"완전 폭로 회차: EP{st_['reveal_ep']} (그 전에는 추적자가 확신에 도달하지 않는다)")
+    for stg in st_.get("stages") or []:
+        lines.append(f"- EP{stg.get('ep_range', '')}: {stg.get('stage', '')} / 허용: {stg.get('allowed', '')} / 금지: {stg.get('forbidden', '')}")
+    if st_.get("leak_phrases"):
+        lines.append("누설 금지 표현 (폭로 회차 전까지 다른 인물의 대사에 나오면 안 됨 · 시점 인물의 내면 독백은 허용): "
+                     + ", ".join(st_["leak_phrases"]))
+    return "\n".join(lines)
+
+
+def get_secret_stage_block(concept, ep):
+    """이번 회차의 비밀 노출 단계 (회차별 블록)."""
+    st_ = _series_format(concept).get("secret_track") or {}
+    if not st_.get("secret") or not ep:
+        return ""
+    cur = None
+    for stg in st_.get("stages") or []:
+        if _ep_in_range(stg.get("ep_range", ""), ep):
+            cur = stg
+            break
+    reveal = st_.get("reveal_ep")
+    lines = [
+        f"[비밀 노출 단계 — EP{ep} · v3.7.0]",
+        f"비밀: {st_['secret']} (숨기는 사람 {st_.get('holder', '')} / 추적하는 사람 {st_.get('seeker', '')})",
+    ]
+    if cur:
+        lines += [
+            f"현재 단계: {cur.get('stage', '')}",
+            f"이번 회차에 허용되는 것: {cur.get('allowed', '')}",
+            f"아직 절대 드러나면 안 되는 것: {cur.get('forbidden', '')}",
+        ]
+    if reveal and ep < int(reveal) and st_.get("leak_phrases"):
+        lines.append("누설 금지 표현 (다른 인물의 대사에 나오면 안 됨 · 시점 인물의 내면 독백은 허용): "
+                     + ", ".join(st_["leak_phrases"]))
+    if reveal and ep >= int(reveal):
+        lines.append(f"EP{reveal} 이후 — 비밀은 이미 드러났다. 숨기기 서사를 반복하지 않는다.")
+    return "\n".join(lines)
+
+
+def detect_secret_leaks(concept, text, ep):
+    """폭로 회차 전에 누설 금지 표현이 '대사'에 나왔는지 (무비용). [{phrase, count, lines}]
+
+    시점 인물의 내면 독백·지문은 독자에게 비밀을 공유하는 장치이므로 검사하지 않는다.
+    """
+    st_ = _series_format(concept).get("secret_track") or {}
+    reveal = st_.get("reveal_ep")
+    if not text or not reveal or not ep or ep >= int(reveal):
+        return []
+    quotes = ('"', "'", "\u201c", "\u2018", "「", "『")
+    dialogue = [ln.strip() for ln in text.split("\n") if ln.strip().startswith(quotes)]
+    out = []
+    for ph in st_.get("leak_phrases") or []:
+        ph = str(ph).strip()
+        hit = [ln for ln in dialogue if ph and ph in ln]
+        if hit:
+            out.append({"phrase": ph, "count": len(hit), "lines": hit[:3]})
+    return out
+
+
+def anti_pattern_for(rating, concept=None):
+    """등급별 AI_ANTI_PATTERN — 15금·미성년 작품에서는 A17·A18(19금 관능 강제)을 뺀다."""
+    if rating == "19" and not is_minor_cast(concept):
+        return AI_ANTI_PATTERN
+    a = AI_ANTI_PATTERN.find("[★★★ A17.")
+    b = AI_ANTI_PATTERN.find("[★★★ A19.")
+    if a == -1 or b == -1 or b < a:
+        return AI_ANTI_PATTERN
+    return AI_ANTI_PATTERN[:a] + "(A17·A18 — 19금 전용 룰. 이 작품에는 적용하지 않음)\n\n" + AI_ANTI_PATTERN[b:]
 
 
 # =================================================================
@@ -1584,6 +1770,41 @@ def build_reader_simulation_prompt(episode_text, persona, genre=""):
 # [3] GENRE RULES
 # =================================================================
 GENRE_RULES = {
+    # [v3.7.0] 러브코미디 — 웃음이 엔진, 로맨스와 비밀이 동력
+    "러브코미디": {
+        "core_emotion": "웃음 + 설렘 + 들킬까 봐 조마조마",
+        "must_have": [
+            "매 회차 웃음 장치(포맷 장치·러닝 개그)가 최소 1회 작동",
+            "주인공이 숨기는 비밀 또는 오해가 웃음과 긴장을 동시에 만든다",
+            "인물은 자기 문제에 진지하다 — 본인은 웃기려 하지 않는데 상황이 웃기다",
+            "로맨스는 웃음 뒤에 한 박자 늦게 온다 (웃다가 멈칫하는 순간)",
+            "조연마다 웃음을 담당하는 고유 버릇·말버릇 1개",
+        ],
+        "hook_rule": "매 회차 끝에 웃음의 반전 또는 비밀이 들킬 뻔한 순간",
+        "punch_rule": "회차마다 독자가 소리 내 웃을 장면 1개 + 3회차마다 설렘 장면 1개",
+        "setpiece": "공개 망신, 오해의 연쇄, 들킬 뻔한 위기, 심사·투표·대결, 엉뚱한 진지함, 목격자 다수의 사건",
+        "forbidden": [
+            "지문이 개그를 설명함 ('웃긴 상황이었다', '어이없었다')",
+            "인물이 스스로 웃기다고 말하거나 웃음을 유도함",
+            "같은 개그를 변주 없이 반복",
+            "웃음을 위해 인물의 동기를 무너뜨림",
+            "외모 비하·약자 괴롭힘·혐오를 웃음 소재로 사용",
+            "진지해야 할 장면에서 개그로 도망침 (진심 장면은 진심으로 끝낸다)",
+        ],
+        "craft_rules": """[★★★ A24. 코미디 집필 — v3.7.0 신규 (러브코미디 장르 전용) ★★★]
+1. 웃음은 상황과 대사에서 나온다. 지문은 상황을 정확히 보여 주고 물러난다.
+2. 펀치라인은 문단의 마지막 줄에 둔다. 펀치라인 뒤에 해설·반응 묘사를 붙이지 않는다.
+3. 진지함의 법칙 — 인물은 자기 문제에 진심이다. 대결 참가자는 이기려고 진심으로 싸운다.
+4. 3의 법칙 — 같은 패턴을 두 번 세우고 세 번째에서 비튼다.
+5. 러닝 개그는 매번 변주한다. 같은 대사를 그대로 반복하지 않고, 회차가 갈수록 판을 키운다.
+6. 리액션은 다른 인물의 짧은 대사 한 줄로 받는다. 지문(표정·몸짓)으로 받지 않는다.
+7. 개그 대사는 짧게. 설명이 붙으면 죽는다.
+8. 웃음에서 진심으로 넘어갈 때는 정적 묘사 없이 바로 진심 한 줄. 독자가 웃다가 멈칫하게.
+9. 점수·순위·인원수는 웃음 장치로 쓸 때만 구체적으로 쓴다 (A22 계측기 문체와 구분).
+10. 비유로 웃기지 않는다. 사실을 정확히 쓰는 것이 더 웃기다.
+   ❌ 세라의 얼굴이 마치 잘 익은 토마토처럼 붉어졌다.
+   ✅ "우리 사귀었어?" 목격자는 40명이었다.""",
+    },
     "로맨스판타지": {
         "core_emotion": "설렘 + 긴장 + 통쾌",
         "must_have": [
@@ -1800,6 +2021,9 @@ def detect_genre_key(genre_input):
         "현판": "현대판타지", "현대 판타지": "현대판타지",
         "비엘": "BL", "bl": "BL",
         "지엘": "GL", "gl": "GL",
+        # v3.7.0
+        "로코": "러브코미디", "러브 코미디": "러브코미디", "로맨틱코미디": "러브코미디",
+        "로맨틱 코미디": "러브코미디", "학원 코미디": "러브코미디", "학원코미디": "러브코미디",
     }
     return mapping.get(gl, gl)
 
@@ -1818,6 +2042,10 @@ def get_genre_rules_block(genre_key):
     lines.append("금지 사항:")
     for f in rules["forbidden"]:
         lines.append(f"  - {f}")
+    # [v3.7.0] 장르 전용 집필 룰 (러브코미디 A24 등)
+    if rules.get("craft_rules"):
+        lines.append("")
+        lines.append(rules["craft_rules"])
     # 독자 욕구 체크리스트 (로판 등 일부 장르)
     if "reader_desires" in rules:
         lines.append("독자 욕구 충족 체크리스트 (1개 이상 반영):")
@@ -2990,9 +3218,16 @@ def build_core_arc_prompt(concept_card, core_eps=50, producer_note="",
     # v2.4 신규
     character_flags = get_character_flags_block(concept_card)
 
+    # v3.7.0 — 미성년 작품은 관능 스케줄 자체를 만들지 않음
+    adult_ok = (("19" in rating_mode or "듀얼" in rating_mode)
+                and not is_minor_cast(concept_card))
+    series_block = get_series_format_block(concept_card)
+    secret_ladder = get_secret_ladder_block(concept_card)
+    guest_mode = _series_format(concept_card).get("episode_type") == "게스트형"
+
     # 19금 관능 스케줄 지시 (첫 청크에서만 전체 스케줄 생성)
     intimacy_instruction = ""
-    if chunk == 1 and ("19" in rating_mode or "듀얼" in rating_mode):
+    if chunk == 1 and adult_ok:
         # v3.3: 분량 강제 — 50화는 최소 8지점, 25화는 최소 5지점
         min_intimacy_points = max(5, int(core_eps * 0.16))  # 50화면 8개, 25화면 5개
         intimacy_instruction = f"""
@@ -3026,7 +3261,7 @@ JSON 출력에 intimacy_schedule 필드를 반드시 포함하되, **최소 {min
 
     # Extension 관능 스케줄 병합 지시 (2번째 청크)
     ext_intimacy = ""
-    if chunk == 2 and ("19" in rating_mode or "듀얼" in rating_mode):
+    if chunk == 2 and adult_ok:
         ext_intimacy = "\n[참고] 이전 청크의 intimacy_schedule을 이어받아 후반부(26~50화) 관능 씬 배치 유지."
 
     return f"""[TASK] Core Arc {core_eps}화 설계 — 청크 {chunk}/{total_chunks} (EP{start_ep}~{end_ep})
@@ -3049,6 +3284,10 @@ JSON 출력에 intimacy_schedule 필드를 반드시 포함하되, **최소 {min
 {get_formula_block(tags)}
 
 {character_flags}
+
+{series_block}
+
+{secret_ladder}
 
 {CORE_ARC_DESIGN}
 
@@ -3074,7 +3313,7 @@ JSON 출력에 intimacy_schedule 필드를 반드시 포함하되, **최소 {min
 {{
   "chunk": {chunk},
   "chunk_summary": "이 청크 25화 흐름 요약 2~3문장",
-  {'"intimacy_schedule": [{{"ep_range": "3-5", "level": "tension", "description": "..."}}, ...],' if chunk == 1 and ("19" in rating_mode or "듀얼" in rating_mode) else ''}
+  {'"intimacy_schedule": [{{"ep_range": "3-5", "level": "tension", "description": "..."}}, ...],' if chunk == 1 and adult_ok else ''}
   "blocks": [
     {{
       "block_no": {start_block},
@@ -3088,7 +3327,7 @@ JSON 출력에 intimacy_schedule 필드를 반드시 포함하되, **최소 {min
           "summary": "핵심 사건 1줄 30자 이내",
           "cliffhanger_type": "Slap|Reveal|Reversal|Arrival|Choice|Threat|Tears",
           "cliffhanger": "클리프행어 내용 1줄",
-          "plant_or_payoff": "P:떡밥명 또는 H:떡밥명 또는 R:떡밥명 또는 없음"
+          "plant_or_payoff": "P:떡밥명 또는 H:떡밥명 또는 R:떡밥명 또는 없음"{(','+chr(10)+'          "guest": "이번 사연의 게스트 인물과 사연 한 줄 (사연 없는 회차는 없음)",'+chr(10)+'          "secret_stage": "비밀 노출 단계표의 현재 단계 이름"') if guest_mode else ''}
         }}
       ]
     }}
@@ -3623,11 +3862,18 @@ def build_episode_plot_prompt(arc_block, plant_map, ep_number,
     character_flags = get_character_flags_block(concept_dict or {})
     pacing_block = get_pacing_block(ep_number, total_eps)
     intimacy_directive = get_intimacy_schedule_for_ep(intimacy_schedule, ep_number)
+    # v3.7.0 — 미성년 작품 관능 지시 차단 + 시리즈 포맷·비밀 단계
+    if is_minor_cast(concept_dict):
+        intimacy_directive = ""
+    series_block = get_series_format_block(concept_dict)
+    secret_stage_block = get_secret_stage_block(concept_dict, ep_number)
 
     # v3.6.0: 공통 규칙(캐시) → CACHE_SPLIT → 회차별 재료 순서로 재배치.
     return f"""[TASK] 웹소설 회차 플롯 설계 (전체 {total_eps}화)
 
 {character_flags}
+
+{series_block}
 
 {_pn_block(producer_note)}
 
@@ -3641,6 +3887,8 @@ def build_episode_plot_prompt(arc_block, plant_map, ep_number,
 
 {CACHE_SPLIT}
 [이번 작업] EP{ep_number} 회차 플롯 설계 (전체 {total_eps}화 중)
+
+{secret_stage_block}
 
 [아크 블록]
 {arc_block}
@@ -4142,6 +4390,14 @@ def build_episode_write_prompt(episode_plot, characters, style_dna,
     character_flags = get_character_flags_block(concept_dict or {})
     pacing_block = get_pacing_block(ep_number, total_eps) if ep_number and total_eps else ""
     intimacy_directive = get_intimacy_schedule_for_ep(intimacy_schedule, ep_number) if ep_number else ""
+    # v3.7.0 — 미성년 작품은 등급 설정과 무관하게 15금 · 관능 지시 차단
+    if is_minor_cast(concept_dict):
+        rating = "15"
+    if rating != "19":
+        intimacy_directive = ""
+    anti_pattern_text = anti_pattern_for(rating, concept_dict)
+    series_block = get_series_format_block(concept_dict)
+    secret_stage_block = get_secret_stage_block(concept_dict, ep_number)
     # v2.5 신규
     tone_block = get_narrative_tone_block(narrative_tone) if narrative_tone else ""
     # v2.6 신규 — 직업 블록
@@ -4213,6 +4469,8 @@ def build_episode_write_prompt(episode_plot, characters, style_dna,
 
 {character_flags}
 
+{series_block}
+
 {v3_formula_block}
 
 {MISE_EN_SCENE_CHECKLIST}
@@ -4223,7 +4481,7 @@ def build_episode_write_prompt(episode_plot, characters, style_dna,
 
 {FLOW_INDUCTION_RULES}
 
-{AI_ANTI_PATTERN}
+{anti_pattern_text}
 
 {AI_TELL_RULE_BLOCK}
 
@@ -4261,6 +4519,8 @@ def build_episode_write_prompt(episode_plot, characters, style_dna,
 {intimacy_directive}
 
 {prev_ai_feedback}
+
+{secret_stage_block}
 
 [떡밥 맵 — 이번 회차]
 {plant_map_relevant}
@@ -4637,7 +4897,7 @@ def build_episode_redo_prompt(
 # 기존 문단은 코드가 그대로 보존 (main.apply_paragraph_insertions).
 # =================================================================
 def build_episode_expand_prompt(paragraphs, shortage, min_len, target_len,
-                                style_dna="", style_strength="중"):
+                                style_dna="", style_strength="중", concept=None):
     """paragraphs: main.split_paragraphs() 결과 리스트."""
     numbered = []
     body_ids = []
@@ -4656,9 +4916,11 @@ def build_episode_expand_prompt(paragraphs, shortage, min_len, target_len,
 
 {_style_block(style_dna, style_strength)}
 
-{AI_ANTI_PATTERN}
+{anti_pattern_for("19" if not is_minor_cast(concept) else "15", concept)}
 
 {AI_TELL_RULE_BLOCK}
+
+{get_series_format_block(concept)}
 
 {WEB_NOVEL_PROSE_RULES}
 
