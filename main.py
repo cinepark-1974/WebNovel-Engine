@@ -80,6 +80,8 @@ v3.9.1: [실주행 버그] 프로젝트 JSON을 불러온 뒤 STEP 1 직접 입�
         빈 값으로 덮어써짐. 카드가 바뀌면 양식 기억값을 비우고 새 카드 값으로 다시 채움
         (_reset_direct_form_if_card_changed). 작품 지향 라디오도 같은 원인으로 불러온 작품의
         지향(중립 등)을 매 실행 첫 화면 값(남성향 등)으로 몰래 덮어쓰던 문제 함께 해결
+        · 회차 선택칸(플롯·집필)이 불러온 뒤에도 1화에 머물던 문제 → 다음에 할 회차로 맞춤
+          (집필 직후에는 방금 쓴 회차에 머물러 보완·줄이기·AI 지문 점검을 이어서 할 수 있게 함)
 © 2026 BLUE JEANS PICTURES
 """
 
@@ -1061,7 +1063,30 @@ def restore_project_snapshot(snap):
             val = normalize_character_bible(val)  # v3.8.3
         st.session_state[k] = val
     st.session_state.pop("_direct_form_sig", None)  # v3.9.1: 양식 기억값 강제 초기화
+    # v3.9.1: 회차 선택칸을 '다음에 할 회차'로 다시 맞춤 (불러온 뒤 1화에 머물던 문제)
+    st.session_state["_reseat_plot_ep"] = True
+    st.session_state["_reseat_write_ep"] = True
     return True
+
+
+def _next_missing_ep(done, total):
+    """1..total 중 아직 없는 첫 회차 (모두 있으면 total)."""
+    keys = set()
+    for k in (done or {}):
+        try:
+            keys.add(int(k))
+        except (TypeError, ValueError):
+            pass
+    for n in range(1, int(total or 1) + 1):
+        if n not in keys:
+            return n
+    return int(total or 1)
+
+
+def _seat_ep_input(key, flag, default):
+    """회차 number_input의 기억값을 처음 볼 때·불러온 직후에만 default로 맞춘다."""
+    if key not in st.session_state or st.session_state.pop(flag, False):
+        st.session_state[key] = default
 
 
 # v3.8.0: 파일을 올린 직후 패널이 접혀 '불러오기 실행' 버튼이 숨던 문제 → 업로드 중엔 펼침
@@ -3320,11 +3345,13 @@ with main_tabs[1]:
 
                 # ── 모드 B: 개별 회차 생성/재생성 ──
                 else:
+                    _seat_ep_input("plot_ep_num", "_reseat_plot_ep",
+                                   min(_next_missing_ep(st.session_state.episode_plots, total_plot_eps),
+                                       total_plot_eps))
                     ep_select = st.number_input(
                         "회차 번호",
                         min_value=1,
                         max_value=total_plot_eps,
-                        value=1,
                         key="plot_ep_num",
                     )
 
@@ -3543,9 +3570,13 @@ with main_tabs[2]:
                        or "19" not in st.session_state.concept_card.get("serial_config", {}).get("rating_mode", "듀얼")
                        else "19금 원고 집필 (Opus)")
 
+            _done_eps = {**(st.session_state.get("episodes_19") or {}),
+                         **(st.session_state.get("episodes_15") or {})}
+            _seat_ep_input("ep_write_num", "_reseat_write_ep",
+                           min(_next_missing_ep(_done_eps, total_eps), total_eps))
             ep_write = st.number_input(
                 "집필할 회차",
-                min_value=1, max_value=total_eps, value=1,
+                min_value=1, max_value=total_eps,
                 key="ep_write_num",
             )
 
