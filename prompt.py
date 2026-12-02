@@ -1,5 +1,5 @@
 """
-👖 BLUE JEANS WEB NOVEL ENGINE v3.9.1 — prompt.py
+👖 BLUE JEANS WEB NOVEL ENGINE v3.9.2 — prompt.py
 3단계 파이프라인 (CONCEPT → BUILD-UP → WRITING) + EXTENSION
 Core Arc 완결형 설계 + 인기 대응 확장 모드
 v2.6.4: Context-Aware Description (첫 등장 풀 / 재등장 압축 / 씬 타입 차등)
@@ -65,10 +65,11 @@ v3.9.1: main.py — 프로젝트 불러오기 후 직접 입력 양식이 빈 �
           (실주행 EP4: 5건 중 4건, EP6: 8건 중 6건이 잡음)
         · 분량 지시 보정: '씬당 1,300~1,733자 × 3~4씬'이 3씬×1,300자=3,900자를 허용해 미달 유도
           → 씬 개수별 씬당 분량 + '미달 쪽 실패가 더 잦다' (실주행 EP5~7: 4,983·4,990·4,639자)
+v3.9.2: 버전 번호만 갱신 (main.py — 직접 입력 양식 세대 번호 키 · 버전 짝 불일치 알림)
 © 2026 BLUE JEANS PICTURES
 """
 
-ENGINE_VERSION = "v3.9.1"
+ENGINE_VERSION = "v3.9.2"
 ENGINE_BUILD_DATE = "2026-12-02"
 
 # v3.6.0: 프롬프트 캐싱 분리 표식.

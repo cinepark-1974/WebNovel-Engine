@@ -1,5 +1,5 @@
 """
-👖 BLUE JEANS WEB NOVEL ENGINE v3.9.1 — main.py
+👖 BLUE JEANS WEB NOVEL ENGINE v3.9.2 — main.py
 3단계 파이프라인 (CONCEPT → BUILD-UP → WRITING) + EXTENSION
 Core Arc 완결형 설계 + 인기 대응 확장 모드
 v3.0: Phase A 데이터 모듈 통합 (motifs/character/market/strategy)
@@ -86,6 +86,18 @@ v3.9.1: [실주행 버그] 프로젝트 JSON을 불러온 뒤 STEP 1 직접 입�
           (실주행 EP4 충돌 검사 5건 중 4건이 'EP1~3 대장 없음'에서 나온 추측)
         · 최소 분량에 100자 이하로 모자라면 '분량 미달' 경고·Opus 보완 버튼 대신 안내만
           (실주행 EP5: 17자 모자란 원고에 미달 경고)
+        · [실주행 버그] 3-1 '원고' 칸이 표시 전용 — 고쳐도 저장 안 되고 보완·줄이기 뒤에도 옛 원고 표시
+          → 항상 최신 원고 + 직접 고친 내용 저장(칸 밖 클릭) + 되돌리기 백업
+        · [실주행 버그] '💾 즉시 백업' JSON 두 곳이 키를 손으로 나열해 사실 대장·충돌·비용 기록 누락
+          → build_project_snapshot()으로 통일
+        · [실주행 버그] 상단 '프로젝트 JSON 다운로드'가 화면 맨 위에서 먼저 만들어져 집필 직후 받으면
+          방금 쓴 회차가 빠짐 → 실행 끝에서 채움(_render_save_panel). 15금 작품 '19금 원고' 표기 정정
+        · 분량 보완 요청량 ×1.3, 원고 제목 줄 표시 정정, 안내 문구 숫자 조사(6으로)
+v3.9.2: [배포 후 실주행] v3.9.1의 양식 초기화가 실제 브라우저에선 효과 없음 (브라우저가 같은 칸의
+        옛 빈 값을 다시 보내 옴 — 테스트 도구에선 재현 안 됨) → 칸 이름에 세대 번호(_dk)를 붙여
+        카드가 바뀌면 새 칸으로 다시 만듦
+        · GitHub 반영 시 main.py만 새로 읽히고 prompt.py는 옛 것이 남는 현상 → 버전 짝 불일치 알림
+          (Manage app → Reboot app 안내)
 © 2026 BLUE JEANS PICTURES
 """
 
@@ -353,6 +365,18 @@ except ImportError:
 # Brand Header
 # ══════════════════════════════════════════════
 render_header("WEB NOVEL ENGINE", tagline="SERIALIZED WEB NOVEL")
+
+# v3.9.2: Streamlit Cloud는 GitHub 반영 시 main.py만 새로 읽고, 이미 불러온 prompt.py 등은 옛 것을
+#   그대로 쓰는 경우가 있음 (실주행: main은 v3.9.1, 푸터는 v3.9.0). 짝이 안 맞으면 알림.
+MAIN_VERSION = "v3.9.2"
+try:
+    from prompt import ENGINE_VERSION as _PV
+except ImportError:
+    _PV = MAIN_VERSION
+if _PV != MAIN_VERSION:
+    st.warning(f"⚠️ 엔진 파일이 일부만 새 버전으로 바뀌었습니다 (화면 {MAIN_VERSION} · 프롬프트 {_PV}). "
+               "앱 오른쪽 아래 **Manage app → ⋮ → Reboot app**을 한 번 눌러 주세요. "
+               "작업 중이면 먼저 💾 프로젝트 JSON을 받아 두세요.")
 
 # ══════════════════════════════════════════════
 # API Client
@@ -1085,9 +1109,17 @@ def _reset_direct_form_if_card_changed(card):
     """v3.9.1: 컨셉 카드가 바뀌었으면 직접 입력 양식의 위젯 기억값을 지운다."""
     sig = _card_signature(card)
     if st.session_state.get("_direct_form_sig") != sig:
+        # 위젯 기억값을 지우는 것만으로는 부족 — 브라우저가 같은 칸의 옛 값을 다시 보내 옴.
+        # 칸 이름에 세대 번호를 붙여 새 칸으로 만들어야 새 카드 값으로 채워진다.
         for k in DIRECT_FORM_KEYS:
-            st.session_state.pop(k, None)
+            st.session_state.pop(_dk(k), None)
+        st.session_state["_direct_form_gen"] = st.session_state.get("_direct_form_gen", 0) + 1
         st.session_state["_direct_form_sig"] = sig
+
+
+def _dk(name):
+    """직접 입력 양식 위젯 키 (세대 번호 포함, v3.9.1)."""
+    return f"{name}__g{st.session_state.get('_direct_form_gen', 0)}"
 
 
 def restore_project_snapshot(snap):
@@ -2001,16 +2033,16 @@ with main_tabs[0]:
         with col2:
             p = card.get("protagonist", {})
             st.markdown("**주인공**")
-            p_name = st.text_input("이름", value=p.get("name", ""), key="pname")
-            p_goal = st.text_input("Goal", value=p.get("goal", ""), key="pgoal")
-            p_need = st.text_input("Need", value=p.get("need", ""), key="pneed")
-            p_flaw = st.text_input("Fatal Flaw", value=p.get("fatal_flaw", ""), key="pflaw")
+            p_name = st.text_input("이름", value=p.get("name", ""), key=_dk("pname"))
+            p_goal = st.text_input("Goal", value=p.get("goal", ""), key=_dk("pgoal"))
+            p_need = st.text_input("Need", value=p.get("need", ""), key=_dk("pneed"))
+            p_flaw = st.text_input("Fatal Flaw", value=p.get("fatal_flaw", ""), key=_dk("pflaw"))
             # v2.6: 주인공 직업
             p_profession = st.text_input(
                 "직업 / 직종 (Profession Pack 자동 감지)",
                 value=p.get("profession") or p.get("role", ""),
                 placeholder="예: 재벌 2세, S급 헌터, 회귀한 공작영애, 오너 셰프, 변호사...",
-                key="pprof",
+                key=_dk("pprof"),
                 help="한국 전문직 23개 카테고리 + 판타지/헌터/회빙환 자동 감지",
             )
             if p_profession:
@@ -2033,46 +2065,46 @@ with main_tabs[0]:
             with c_sf1:
                 sf_type = st.selectbox("회차 포맷", ["연속형", "게스트형"],
                                        index=1 if sf.get("episode_type") == "게스트형" else 0,
-                                       key="sf_type")
+                                       key=_dk("sf_type"))
                 sf_unit = st.text_input("사연 1개 분량 (게스트형)", value=sf.get("guest_unit", "1~2화"),
-                                        key="sf_unit")
-                sf_pov = st.text_input("시점 인물", value=sf.get("pov_character", ""), key="sf_pov",
+                                        key=_dk("sf_unit"))
+                sf_pov = st.text_input("시점 인물", value=sf.get("pov_character", ""), key=_dk("sf_pov"),
                                        placeholder="예: 태오 — 룰의 '여주' 지시를 이 인물에게 적용")
                 _narr_opts = ["자동 (1화 인칭을 이후 회차에 유지)", "3인칭 제한 시점", "1인칭"]
                 _narr_cur = sf.get("narration") or ""
                 sf_narr = st.selectbox("서술 인칭 (v3.8.2)", _narr_opts,
                                        index=_narr_opts.index(_narr_cur) if _narr_cur in _narr_opts else 0,
-                                       key="sf_narr")
+                                       key=_dk("sf_narr"))
                 sf_minor = st.checkbox("미성년 주요 인물 (고등학생 등) — 19금 관능 룰 전면 차단",
-                                       value=bool(sf.get("minor_cast")), key="sf_minor")
+                                       value=bool(sf.get("minor_cast")), key=_dk("sf_minor"))
             with c_sf2:
                 sf_tpl = st.text_area("사연 회차 구성", value=sf.get("episode_template", ""), height=68,
-                                      key="sf_tpl",
+                                      key=_dk("sf_tpl"),
                                       placeholder="예: 새 부원 사연 → 비참 배틀 → 순위 변동 → 태오 정체 한 걸음")
                 sf_dev_text = st.text_area(
                     "포맷 장치 (한 줄에 하나: 이름 | 규칙 | 빈도)",
                     value="\n".join(f"{d.get('name','')} | {d.get('rule','')} | {d.get('frequency','')}"
                                     for d in sf.get("format_devices", []) if isinstance(d, dict)),
-                    height=100, key="sf_devices",
+                    height=100, key=_dk("sf_devices"),
                     placeholder="비참 배틀 | 가장 비참하게 차인 사람이 부장, 소파 차지 | 사연마다",
                 )
             st.markdown("**비밀 노출 단계** — 주인공이 숨기는 비밀이 언제, 얼마나 드러나는지")
             c_st1, c_st2 = st.columns(2)
             with c_st1:
-                st_secret = st.text_input("비밀", value=st_track.get("secret", ""), key="st_secret")
-                st_holder = st.text_input("숨기는 사람", value=st_track.get("holder", ""), key="st_holder")
-                st_seeker = st.text_input("추적하는 사람", value=st_track.get("seeker", ""), key="st_seeker")
+                st_secret = st.text_input("비밀", value=st_track.get("secret", ""), key=_dk("st_secret"))
+                st_holder = st.text_input("숨기는 사람", value=st_track.get("holder", ""), key=_dk("st_holder"))
+                st_seeker = st.text_input("추적하는 사람", value=st_track.get("seeker", ""), key=_dk("st_seeker"))
                 st_reveal = st.number_input("완전 폭로 회차 (0 = 미정)", min_value=0, max_value=300,
-                                            value=int(st_track.get("reveal_ep") or 0), key="st_reveal")
+                                            value=int(st_track.get("reveal_ep") or 0), key=_dk("st_reveal"))
             with c_st2:
                 st_stage_text = st.text_area(
                     "단계표 (한 줄에 하나: 회차범위 | 단계 | 허용 | 금지)",
                     value="\n".join(f"{x.get('ep_range','')} | {x.get('stage','')} | {x.get('allowed','')} | {x.get('forbidden','')}"
                                     for x in st_track.get("stages", []) if isinstance(x, dict)),
-                    height=120, key="st_stages",
+                    height=120, key=_dk("st_stages"),
                 )
                 st_leak_text = st.text_input("누설 금지 표현 (쉼표 구분)",
-                                             value=", ".join(st_track.get("leak_phrases", [])), key="st_leaks")
+                                             value=", ".join(st_track.get("leak_phrases", [])), key=_dk("st_leaks"))
 
         def _rows(text, n):
             out = []
@@ -2130,7 +2162,7 @@ with main_tabs[0]:
                 primary_opts,
                 index=p_idx,
                 help="회빙환 계열. 없으면 '일상' 선택",
-                key="direct_primary_motif",
+                key=_dk("direct_primary_motif"),
             )
         with col_m2:
             secondary_opts = [""] + list(NARRATIVE_MOTIFS["secondary"].keys())
@@ -2141,7 +2173,7 @@ with main_tabs[0]:
                 secondary_opts,
                 index=s_idx,
                 help="성장물/사이다물/시스템물 등 '~물' 분류",
-                key="direct_secondary_motif",
+                key=_dk("direct_secondary_motif"),
             )
 
         # ── 타겟 독자 페르소나 ──
@@ -2154,7 +2186,7 @@ with main_tabs[0]:
             persona_opts,
             index=pers_idx,
             help="독자의 소비 동기·선호 훅·동일시 필요도가 집필 프롬프트에 자동 주입됨",
-            key="direct_target_persona",
+            key=_dk("direct_target_persona"),
         )
         if target_persona:
             pdat = READER_PERSONAS[target_persona]
@@ -2174,7 +2206,7 @@ with main_tabs[0]:
             tone_opts,
             index=tone_idx,
             help="집필 시 작가 페르소나·수위 톤·서사 기능 체크가 자동 주입. '포르노 아닌 장르 픽션'의 상업 표준 적용.",
-            key="direct_narrative_tone",
+            key=_dk("direct_narrative_tone"),
         )
         if narrative_tone:
             tdat = NARRATIVE_TONE_PRESETS[narrative_tone]
@@ -2190,7 +2222,7 @@ with main_tabs[0]:
             "주인공이 반동인물적 성향 (실리적·계산적·도덕적으로 완벽하지 않음)",
             value=card.get("protagonist", {}).get("is_antihero", False),
             help="박자희 2024 연구 기반. 착하기만 한 주인공보다 실리 따지는 주인공을 선호하는 독자 경향",
-            key="direct_is_antihero",
+            key=_dk("direct_is_antihero"),
         )
 
         # ── 동일시 전략 ──
@@ -2205,20 +2237,20 @@ with main_tabs[0]:
                 naming_opts,
                 index=naming_opts.index(cur_naming),
                 help="'일반명사 통일'은 여주를 '그녀'로만 부르는 방식 — 독자 자기 투영 강화 (로판 기법)",
-                key="direct_naming_style",
+                key=_dk("direct_naming_style"),
             )
             empathy_text = st.text_area(
                 "공감 포인트 (독자가 공감할 감정/상황, 콤마로 구분)",
                 value=", ".join(id_strategy.get("empathy_points", [])),
                 height=60,
                 placeholder="예: 직장 상사 스트레스, 가족 갈등, 외로움",
-                key="direct_empathy_points",
+                key=_dk("direct_empathy_points"),
             )
             inner_monologue_style = st.text_input(
                 "내면 독백 스타일",
                 value=id_strategy.get("inner_monologue_style", ""),
                 placeholder="예: 냉소적 자기 관찰 / 체념적 짧은 사유",
-                key="direct_inner_style",
+                key=_dk("direct_inner_style"),
             )
 
         if st.button("✅ 직접 입력 컨셉 카드 저장", key="save_direct"):
@@ -2527,7 +2559,7 @@ with main_tabs[0]:
                     mode_options,
                     index=default_idx,
                     label_visibility="collapsed",
-                    key="orientation_mode_radio",
+                    key=_dk("orientation_mode_radio"),
                 )
                 
                 # 라디오 → 콘셉트 카드 필드 반영
@@ -2577,7 +2609,7 @@ with main_tabs[0]:
                     default=safe_default_tiers,
                     max_selections=3,
                     label_visibility="collapsed",
-                    key="consumption_tier_multiselect",
+                    key=_dk("consumption_tier_multiselect"),
                     help=(
                         "팬: 무료/화제작 결제 (가벼운 소비) / "
                         "매니아: 작가 충성도, 신간 즉시 결제 / "
