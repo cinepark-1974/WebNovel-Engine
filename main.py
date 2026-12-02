@@ -1,5 +1,5 @@
 """
-👖 BLUE JEANS WEB NOVEL ENGINE v3.7.1 — main.py
+👖 BLUE JEANS WEB NOVEL ENGINE v3.8.0 — main.py
 3단계 파이프라인 (CONCEPT → BUILD-UP → WRITING) + EXTENSION
 Core Arc 완결형 설계 + 인기 대응 확장 모드
 v3.0: Phase A 데이터 모듈 통합 (motifs/character/market/strategy)
@@ -50,6 +50,19 @@ v3.7.0: [코미디 패치 — 「차인부」 대응]
         · 포맷 장치 키워드는 반복 검사·자동 정리에서 제외
         · 비밀 누설 검사: 폭로 회차 전 다른 인물의 대사에 누설 금지 표현이 나오면 경고 (무비용)
 v3.7.1: 푸터 버전 표시를 하드코딩 "v2.6" → prompt.ENGINE_VERSION · 빌드 날짜로 교체
+v3.8.0: [실사용 테스트 반영 — 차인부 EP1까지 직접 실행하며 찾은 문제]
+        · 호출 중 실시간 진행 표시 (연결/추론/작성 · 경과 시간 · 받은 글자 수)
+        · JSON 파싱: 문자열 안 따옴표 손상 json_repair 복구 (주연 바이블 1회 실패 사례), 디버그 원문 전체 표시
+        · 비용 패널을 스크립트 끝에서 그려 방금 쓴 비용이 바로 보이게 함
+        · 프로젝트 불러오기: 업로드 직후 패널이 접혀 버튼이 숨던 문제 / 완료 메시지가 사라지던 문제
+        · 연재 설정: 저장된 값(불러온 JSON) 미리 채움, 미성년 작품 기본 15금만, 버튼 문구 정정
+        · 상태 메시지의 '~' 두 개가 취소선으로 깨지던 문제
+        · Core Arc 목록에 게스트·비밀 단계 표시, 탭/제목 '19금 집필' → '원고 집필'
+        · Profession Pack: '학생 (고등학교 2학년)'이 교육직으로 잡히던 문제
+        · 자동 저장·복구: 주소의 pid로 매 실행 끝마다 서버에 스냅샷 저장, 연결이 끊겨도 복구 버튼
+          (실사용 테스트에서 긴 호출 중 세션이 초기화되어 STEP 2 결과물 전부 유실된 사례)
+        · 호출 시간 상한 (Opus 12분 · Sonnet 6분) — 넘기면 중단·원인 안내, 저장 안 함
+        · 본문 집필 추론 강도 기본값 medium → low (EP1 20분+ 지연 사례)
 © 2026 BLUE JEANS PICTURES
 """
 
@@ -280,6 +293,21 @@ textarea { font-family: var(--body) !important; font-size: 0.9rem !important; }
 </style>
 """, unsafe_allow_html=True)
 
+# v3.8.0 — 상태 메시지의 물결표(~) 취소선 깨짐 방지
+#   "EP26~50 … 1~2분"처럼 ~가 두 번 나오면 마크다운 취소선으로 렌더링되던 문제
+def _tilde_safe(fn):
+    def _w(body=None, *a, **kw):
+        if isinstance(body, str):
+            body = body.replace("\\~", "~").replace("~", "\\~")
+        return fn(body, *a, **kw)
+    _w.__wrapped__ = fn
+    return _w
+
+
+for _n in ("spinner", "info", "success", "warning", "error", "caption"):
+    if not hasattr(getattr(st, _n), "__wrapped__"):
+        setattr(st, _n, _tilde_safe(getattr(st, _n)))
+
 # v3.6.1 — AI 문체 지문 검출 (무비용)
 try:
     from ai_tells import detect_ai_tells, build_ai_tell_feedback_block
@@ -314,8 +342,10 @@ MAX_TOKENS_ANALYSIS = 4000
 #    본문이 중간에 끊기는 일을 막는다. (실제 사용한 토큰만 과금)
 THINKING_HEADROOM = 8000
 MAX_TOKENS_CEILING = 64000
+# v3.8.0 — 호출 1회 시간 상한 (초). 넘기면 중단하고 원인·대처를 안내
+CALL_TIME_LIMIT = {"claude-opus-5-5": 720, "claude-sonnet-5-5": 360}
 EFFORT_LEVELS = ["low", "medium", "high"]
-DEFAULT_EFFORT = {"episode": "medium", "other": "low"}  # v3.6.1: 본문 문장 품질 우선
+DEFAULT_EFFORT = {"episode": "low", "other": "low"}  # v3.8.0: 실사용 테스트에서 medium이 EP1 20분+ 지연 → low
 
 # 1M 토큰당 달러 (2026-12 공식 가격표 기준. 가격이 바뀌면 여기만 수정)
 #  cache_write_1h = 1시간 캐시 저장 (입력가 2배), cache_read = 캐시 재사용
@@ -420,8 +450,10 @@ def _effort_for(model, effort):
         return effort
     try:
         if model == MODEL_OPUS:
-            return st.session_state.get("effort_episode", DEFAULT_EFFORT["episode"])
-        return st.session_state.get("effort_other", DEFAULT_EFFORT["other"])
+            return (st.session_state.get("effort_episode_sel")
+                    or st.session_state.get("effort_episode", DEFAULT_EFFORT["episode"]))
+        return (st.session_state.get("effort_other_sel")
+                or st.session_state.get("effort_other", DEFAULT_EFFORT["other"]))
     except Exception:
         return "low"
 
@@ -456,11 +488,41 @@ def call_claude(prompt, max_tokens=4096, model=None, system=None,
         except Exception:
             pass
 
+    # v3.8.0 — 실시간 진행 표시 (추론 중 / 작성 중 · 경과 시간 · 현재 글자 수)
+    #   이전: 스피너만 돌아 10분 넘게 멈춘 것인지 알 수 없었음
+    try:
+        _ph = st.empty()
+    except Exception:
+        _ph = None
+    t_start = time.time()
+
+    def _progress(phase, n_chars, attempt_no, force=False, _last=[0.0]):
+        if _ph is None:
+            return
+        now = time.time()
+        if not force and now - _last[0] < 1.0:
+            return
+        _last[0] = now
+        el = int(now - t_start)
+        mm, ss = divmod(el, 60)
+        retry = f" · 재시도 {attempt_no + 1}/2" if attempt_no else ""
+        tip = ""
+        if phase == "추론 중" and el >= 60:
+            tip = " — 모델이 쓰기 전에 구상하는 단계입니다. 추론 강도가 높을수록 길어집니다."
+        try:
+            _ph.caption(f"⏳ {label} · {phase} · {mm}분 {ss:02d}초 경과 · 받은 글 {n_chars:,}자{retry}{tip}")
+        except Exception:
+            pass
+
     last_error = None
     for attempt in range(2):  # 최대 2번 시도 (원본 + 재시도 1회)
         try:
             client = get_client()
             full = []
+            n_chars = 0
+            _progress("연결 중", 0, attempt, force=True)
+            limit = CALL_TIME_LIMIT.get(model, 600)
+            timed_out = False
             with client.messages.stream(
                 model=model,
                 max_tokens=budget,
@@ -468,9 +530,33 @@ def call_claude(prompt, max_tokens=4096, model=None, system=None,
                 messages=[{"role": "user", "content": content}],
                 extra_body={"output_config": {"effort": eff}},
             ) as stream:
-                for text in stream.text_stream:
-                    full.append(text)
-                final = stream.get_final_message()
+                for event in stream:
+                    if time.time() - t_start > limit:
+                        timed_out = True
+                        break
+                    if getattr(event, "type", "") != "content_block_delta":
+                        _progress("추론 중" if not n_chars else "작성 중", n_chars, attempt)
+                        continue
+                    delta = getattr(event, "delta", None)
+                    dtype = getattr(delta, "type", "")
+                    if dtype == "text_delta":
+                        piece = getattr(delta, "text", "") or ""
+                        full.append(piece)
+                        n_chars += len(piece)
+                        _progress("작성 중", n_chars, attempt)
+                    else:
+                        _progress("추론 중" if not n_chars else "작성 중", n_chars, attempt)
+                final = None if timed_out else stream.get_final_message()
+            if timed_out:
+                if _ph is not None:
+                    _ph.empty()
+                _record_usage(label, model, None, "timeout", ok=False)
+                _ui("error",
+                    f"⏱️ {label}: {limit // 60}분 안에 끝나지 않아 중단했습니다. 결과는 저장하지 않았습니다.",
+                    f"추론 강도({eff})가 높으면 모델이 쓰기 전 구상에 오래 머뭅니다. "
+                    "💰 API 사용량 · 비용 설정에서 추론 강도를 low로 낮춘 뒤 다시 시도하세요.")
+                return ""
+            _progress("마무리", n_chars, attempt, force=True)
 
             result = "".join(full)
             stop_reason = getattr(final, "stop_reason", None)
@@ -506,6 +592,8 @@ def call_claude(prompt, max_tokens=4096, model=None, system=None,
                 return ""
 
             _record_usage(label, model, usage, stop_reason, ok=True)
+            if _ph is not None:
+                _ph.empty()
             return result
 
         except Exception as e:
@@ -596,12 +684,24 @@ def safe_json(raw):
     try:
         result = json.loads(cleaned)
     except json.JSONDecodeError:
-        # ★ 자동 복구 시도 — 응답이 토큰 한도에서 잘려서 닫는 괄호 부족한 경우
-        # 균형 안 맞는 { } [ ] 카운트 후 부족분 추가
-        recovered = _try_recover_truncated_json(cleaned)
-        if recovered is None:
-            return None
-        result = recovered
+        # ★ v3.8.0 — 문자열 안의 이스케이프 안 된 큰따옴표("우리 사귀었어?") 등
+        #   LLM JSON의 흔한 손상을 json_repair로 복구 (차인부 주연 바이블 실패 사례)
+        result = None
+        try:
+            import json_repair
+            base = re.sub(r"```(?:json)?", "", raw).strip()
+            fixed = json_repair.loads(base)
+            if isinstance(fixed, (dict, list)) and fixed:
+                result = fixed
+        except Exception:
+            result = None
+        if result is None:
+            # ★ 자동 복구 시도 — 응답이 토큰 한도에서 잘려서 닫는 괄호 부족한 경우
+            # 균형 안 맞는 { } [ ] 카운트 후 부족분 추가
+            recovered = _try_recover_truncated_json(cleaned)
+            if recovered is None:
+                return None
+            result = recovered
     
     # ★ v3.0 안전장치 — LLM이 [{...}] 배열로 감싸 응답한 경우 첫 dict 추출
     # 콘셉트 카드는 항상 dict이어야 함 (list로 받으면 다운스트림에서 .get() 호출 실패)
@@ -716,7 +816,7 @@ defaults = {
     "brief_act_structure": [],           # ACT 구조 정보
     # v3.6.0 — 비용 관리
     "api_usage_log": [],                 # 호출별 토큰·금액 기록
-    "effort_episode": "medium",          # 본문 집필(Opus) 추론 강도 (v3.6.1: 품질 우선)
+    "effort_episode": "low",             # 본문 집필(Opus) 추론 강도 (v3.8.0: low 기본)
     "effort_other": "low",               # 그 밖의 호출(Sonnet) 추론 강도
 }
 for k, v in defaults.items():
@@ -752,58 +852,66 @@ def _usage_summary(log):
     return tot, by_label
 
 
-_log = st.session_state.get("api_usage_log") or []
-_tot, _by = _usage_summary(_log)
-with st.expander(
-    f"💰 API 사용량 · 비용 설정 — 누적 {_tot['calls']}회 · 약 ${_tot['cost']:.2f}",
-    expanded=False,
-):
-    c_e1, c_e2 = st.columns(2)
-    with c_e1:
-        st.session_state.effort_episode = st.selectbox(
-            "본문 집필(Opus) 추론 강도",
-            EFFORT_LEVELS,
-            index=EFFORT_LEVELS.index(st.session_state.get("effort_episode", "medium")),
-            help="Opus 5.5는 쓰기 전에 항상 추론하고, 추론 토큰도 출력 요금으로 과금됩니다. "
-                 "기본 medium(문장 품질 우선). 비용을 줄일 때 low, 결정적 회차에만 high.",
-            key="effort_episode_sel",
-        )
-    with c_e2:
-        st.session_state.effort_other = st.selectbox(
-            "기획·플롯·요약·검수(Sonnet) 추론 강도",
-            EFFORT_LEVELS,
-            index=EFFORT_LEVELS.index(st.session_state.get("effort_other", "low")),
-            help="Sonnet 5.5의 기본값은 high입니다. 이 엔진은 비용을 위해 low로 둡니다.",
-            key="effort_other_sel",
-        )
-    if _log:
-        _cache_in = _tot["cache_read"] + _tot["cache_write"] + _tot["input"]
-        _hit = (_tot["cache_read"] / _cache_in * 100) if _cache_in else 0
-        st.caption(
-            f"입력 {_cache_in:,}토큰 (캐시 재사용 {_hit:.0f}%) · 출력 {_tot['output']:,}토큰 "
-            f"(그중 추론 {_tot['thinking']:,}) · 금액은 공식 가격표 기준 추정치입니다."
-        )
-        st.markdown("**작업별 합계**")
-        st.dataframe(
-            [{"작업": k, "호출": v["calls"], "금액($)": round(v["cost"], 3)}
-             for k, v in sorted(_by.items(), key=lambda kv: -kv[1]["cost"])],
-            hide_index=True,
-        )
-        with st.expander(f"최근 호출 {min(len(_log), 30)}건"):
+# v3.8.0: 패널은 자리만 먼저 잡고(_usage_slot) 내용은 스크립트 맨 끝에서 그린다.
+#         이전: 패널 제목이 호출 전에 계산되어, 방금 쓴 비용이 다음 클릭 전까지 0으로 보였음
+_usage_slot = st.container()
+
+
+def _render_usage_panel():
+    _log = st.session_state.get("api_usage_log") or []
+    _tot, _by = _usage_summary(_log)
+    with st.expander(
+        f"💰 API 사용량 · 비용 설정 — 누적 {_tot['calls']}회 · 약 ${_tot['cost']:.2f}",
+        expanded=False,
+    ):
+        c_e1, c_e2 = st.columns(2)
+        with c_e1:
+            st.session_state.effort_episode = st.selectbox(
+                "본문 집필(Opus) 추론 강도",
+                EFFORT_LEVELS,
+                index=EFFORT_LEVELS.index(st.session_state.get("effort_episode", "low")),
+                help="Opus 5.5는 쓰기 전에 항상 추론하고, 추론 토큰도 출력 요금으로 과금됩니다. "
+                     "기본 low. medium 이상은 회차당 수 분~수십 분이 걸리고 비용이 크게 늘 수 있습니다.",
+                key="effort_episode_sel",
+            )
+        with c_e2:
+            st.session_state.effort_other = st.selectbox(
+                "기획·플롯·요약·검수(Sonnet) 추론 강도",
+                EFFORT_LEVELS,
+                index=EFFORT_LEVELS.index(st.session_state.get("effort_other", "low")),
+                help="Sonnet 5.5의 기본값은 high입니다. 이 엔진은 비용을 위해 low로 둡니다.",
+                key="effort_other_sel",
+            )
+        if _log:
+            _cache_in = _tot["cache_read"] + _tot["cache_write"] + _tot["input"]
+            _hit = (_tot["cache_read"] / _cache_in * 100) if _cache_in else 0
+            st.caption(
+                f"입력 {_cache_in:,}토큰 (캐시 재사용 {_hit:.0f}%) · 출력 {_tot['output']:,}토큰 "
+                f"(그중 추론 {_tot['thinking']:,}) · 금액은 공식 가격표 기준 추정치입니다."
+            )
+            st.markdown("**작업별 합계**")
             st.dataframe(
-                [{"시각": e["time"], "작업": e["label"],
-                  "모델": e["model"].replace("claude-", ""),
-                  "입력": e["input"], "캐시읽기": e["cache_read"], "캐시쓰기": e["cache_write"],
-                  "출력": e["output"], "추론": e["thinking"], "금액($)": e["cost"],
-                  "저장": "O" if e.get("saved") else "X (끊김·실패)"}
-                 for e in reversed(_log[-30:])],
+                [{"작업": k, "호출": v["calls"], "금액($)": round(v["cost"], 3)}
+                 for k, v in sorted(_by.items(), key=lambda kv: -kv[1]["cost"])],
                 hide_index=True,
             )
-        if st.button("🧹 사용량 기록 비우기", key="clear_usage_log"):
-            st.session_state.api_usage_log = []
-            st.rerun()
-    else:
-        st.caption("아직 이 작품에서 API 호출 기록이 없습니다. 기록은 프로젝트 JSON에도 함께 저장됩니다.")
+            with st.expander(f"최근 호출 {min(len(_log), 30)}건"):
+                st.dataframe(
+                    [{"시각": e["time"], "작업": e["label"],
+                      "모델": e["model"].replace("claude-", ""),
+                      "입력": e["input"], "캐시읽기": e["cache_read"], "캐시쓰기": e["cache_write"],
+                      "출력": e["output"], "추론": e["thinking"], "금액($)": e["cost"],
+                      "저장": "O" if e.get("saved") else "X (끊김·실패)"}
+                     for e in reversed(_log[-30:])],
+                    hide_index=True,
+                )
+            if st.button("🧹 사용량 기록 비우기", key="clear_usage_log"):
+                st.session_state.api_usage_log = []
+                st.rerun()
+        else:
+            st.caption("아직 이 작품에서 API 호출 기록이 없습니다. 기록은 프로젝트 JSON에도 함께 저장됩니다.")
+
+
 
 # ══════════════════════════════════════════════
 # 프로젝트 Save/Load (전역)
@@ -851,7 +959,94 @@ def restore_project_snapshot(snap):
     return True
 
 
-with st.expander("💾 프로젝트 저장 / 불러오기", expanded=False):
+# v3.8.0: 파일을 올린 직후 패널이 접혀 '불러오기 실행' 버튼이 숨던 문제 → 업로드 중엔 펼침
+# ══════════════════════════════════════════════
+# v3.8.0 자동 저장 · 복구
+#   실사용 테스트에서 긴 호출 도중 브라우저 연결이 끊겨 새 세션이 열리며
+#   Core Arc·떡밥·바이블·플롯(유료 결과물)이 전부 사라짐.
+#   → 주소창의 pid(작품 작업 번호)로 서버에 매 실행 끝마다 스냅샷 저장,
+#     같은 주소로 다시 들어오면 복구 버튼 제공. (서버 재배포 시에는 지워짐 → JSON 백업 병행)
+# ══════════════════════════════════════════════
+import os as _os
+import uuid as _uuid
+
+AUTOSAVE_DIR = _os.path.join(_os.environ.get("TMPDIR", "/tmp"), "bj_webnovel_autosave")
+
+
+def _autosave_pid():
+    try:
+        pid = st.query_params.get("pid")
+        if not pid:
+            pid = _uuid.uuid4().hex[:12]
+            st.query_params["pid"] = pid
+        return "".join(ch for ch in str(pid) if ch.isalnum())[:32] or None
+    except Exception:
+        return None
+
+
+def _autosave_path(pid):
+    return _os.path.join(AUTOSAVE_DIR, f"{pid}.json") if pid else None
+
+
+def _has_work():
+    return bool(st.session_state.get("concept_card", {}).get("title"))
+
+
+def autosave_now():
+    pid = st.session_state.get("_autosave_pid")
+    path = _autosave_path(pid)
+    if not path or not _has_work():
+        return
+    try:
+        _os.makedirs(AUTOSAVE_DIR, exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(build_project_snapshot(), f, ensure_ascii=False)
+        _os.replace(tmp, path)
+    except Exception:
+        pass
+
+
+if "_autosave_pid" not in st.session_state:
+    st.session_state["_autosave_pid"] = _autosave_pid()
+    st.session_state["_autosave_checked"] = False
+
+if not st.session_state.get("_autosave_checked"):
+    _ap = _autosave_path(st.session_state.get("_autosave_pid"))
+    if _ap and _os.path.exists(_ap) and not _has_work():
+        try:
+            with open(_ap, encoding="utf-8") as _f:
+                _auto_snap = json.load(_f)
+            _t = _auto_snap.get("concept_card", {}).get("title", "(제목 없음)")
+            _n_plot = len(_auto_snap.get("episode_plots") or {})
+            _n_ep = len(_auto_snap.get("episodes_19") or {})
+            st.warning(
+                f"🛟 이 주소에 자동 저장본이 있습니다 — '{_t}' · 플롯 {_n_plot}개 · 원고 {_n_ep}회차 "
+                f"(저장 시각 {str(_auto_snap.get('_saved_at', '?'))[:16]}). "
+                "연결이 끊겨 작업이 사라졌다면 복구하세요."
+            )
+            c_r1, c_r2 = st.columns(2)
+            with c_r1:
+                if st.button("🛟 자동 저장본 복구", type="primary", key="autosave_restore"):
+                    restore_project_snapshot(_auto_snap)
+                    st.session_state["_autosave_checked"] = True
+                    st.session_state["_flash_msg"] = f"✅ 자동 저장본 복구 완료 — '{_t}'"
+                    st.rerun()
+            with c_r2:
+                if st.button("새로 시작 (자동 저장본 무시)", key="autosave_ignore"):
+                    st.session_state["_autosave_checked"] = True
+                    st.rerun()
+        except Exception:
+            st.session_state["_autosave_checked"] = True
+    else:
+        st.session_state["_autosave_checked"] = True
+
+_up = st.session_state.get("proj_upload")
+_proj_pending = _up is not None and getattr(_up, "name", None) != st.session_state.get("_proj_loaded_name")
+_flash = st.session_state.pop("_flash_msg", None)
+if _flash:
+    st.success(_flash)
+with st.expander("💾 프로젝트 저장 / 불러오기", expanded=bool(_proj_pending)):
     col_save, col_load = st.columns(2)
 
     with col_save:
@@ -904,12 +1099,16 @@ with st.expander("💾 프로젝트 저장 / 불러오기", expanded=False):
             try:
                 snap_raw = uploaded_proj.getvalue().decode("utf-8")
                 snap = json.loads(snap_raw)
+                st.caption("⬇️ 아래 버튼을 눌러야 불러오기가 완료됩니다.")
                 if st.button("📂 불러오기 실행", type="primary", key="proj_load_btn"):
                     if restore_project_snapshot(snap):
-                        st.success(
+                        # v3.8.0: rerun 뒤에도 보이도록 플래시 메시지로 전달
+                        st.session_state["_proj_loaded_name"] = uploaded_proj.name
+                        st.session_state["_flash_msg"] = (
                             f"✅ 프로젝트 복원 완료 — "
                             f"'{snap.get('concept_card', {}).get('title', '(제목 없음)')}' "
-                            f"(저장 시각: {snap.get('_saved_at', '?')[:16]})"
+                            f"(저장 시각: {snap.get('_saved_at', '?')[:16]}). "
+                            f"이어서 할 일: 아래 STEP 탭에서 진행 중이던 단계로 이동하세요."
                         )
                         st.rerun()
                     else:
@@ -1353,7 +1552,8 @@ def render_arc_blocks(blocks, arc_label="Core Arc"):
         ep_range = block.get("ep_range", "")
         theme = block.get("theme", "")
         phase = block.get("phase", "")
-        st.markdown(f"**[{arc_label}] 블록 {block_no}** ({ep_range}) · {phase} — {theme}")
+        _esc = lambda x: str(x).replace("~", "\\~")  # v3.8.0 취소선 깨짐 방지
+        st.markdown(_esc(f"**[{arc_label}] 블록 {block_no}** ({ep_range}) · {phase} — {theme}"))
         for ep in block.get("episodes", []):
             ep_num = ep.get("ep", "?")
             ep_title = ep.get("title", "")
@@ -1361,8 +1561,16 @@ def render_arc_blocks(blocks, arc_label="Core Arc"):
             cliff = ep.get("cliffhanger_type", "")
             plant = ep.get("plant_or_payoff", "")
             plant_tag = f" 🌱{plant}" if plant and plant != "없음" else ""
+            # v3.8.0 — 게스트형 작품: 게스트 사연·비밀 단계 표시
+            guest = ep.get("guest", "")
+            stage = ep.get("secret_stage", "")
+            extra = ""
+            if guest and guest != "없음":
+                extra += f" 👤{guest}"
+            if stage:
+                extra += f" 🔒{stage}"
             st.markdown(
-                f'<span class="seq">EP{ep_num}</span> **{ep_title}** — {summary} [{cliff}]{plant_tag}',
+                _esc(f'<span class="seq">EP{ep_num}</span> **{ep_title}** — {summary} [{cliff}]{plant_tag}{extra}'),
                 unsafe_allow_html=True,
             )
         st.markdown("")
@@ -1514,7 +1722,7 @@ with main_tabs[0]:
                             else:
                                 st.error("콘셉트 카드 파싱 실패. 응답 원본을 확인해 주세요.")
                                 with st.expander("🔍 디버깅 — LLM 응답 원본"):
-                                    st.code(raw[:3000] if raw else "응답 없음", language="json")
+                                    st.code(raw if raw else "응답 없음", language="json")  # v3.8.0: 전체 표시
                     
                     # ─── 기본 변환 모드 (v2.6.4 호환 — 분량 압축) ───────
                     else:
@@ -1550,7 +1758,7 @@ with main_tabs[0]:
                             else:
                                 st.error("컨셉 카드 파싱 실패. 아래 응답을 확인하시고 다시 시도해 주세요.")
                                 with st.expander("🔍 디버깅 — LLM 응답 원본"):
-                                    st.code(raw[:3000] if raw else "응답 없음", language="json")
+                                    st.code(raw if raw else "응답 없음", language="json")  # v3.8.0: 전체 표시
 
     # ── 1-B: 아이디어 생성 ──
     with sub_tabs_1[1]:
@@ -1579,7 +1787,7 @@ with main_tabs[0]:
                 else:
                     st.error("컨셉 카드 파싱 실패. 아래 응답을 확인하시고 다시 시도해 주세요.")
                     with st.expander("🔍 디버깅 — LLM 응답 원본"):
-                        st.code(raw[:3000] if raw else "응답 없음", language="json")
+                        st.code(raw if raw else "응답 없음", language="json")  # v3.8.0: 전체 표시
 
     # ── 1-C: 직접 입력 ──
     with sub_tabs_1[2]:
@@ -1987,7 +2195,7 @@ with main_tabs[0]:
                                 f"dict가 아니라 {type(card).__name__}로 반환됨. 다시 시도해 주세요."
                             )
                             with st.expander("🔍 디버깅 — LLM 응답 원본"):
-                                st.code(raw[:3000] if raw else "응답 없음", language="json")
+                                st.code(raw if raw else "응답 없음", language="json")  # v3.8.0: 전체 표시
                             card = None
                         
                         if card:
@@ -2000,7 +2208,7 @@ with main_tabs[0]:
                         else:
                             st.error("콘셉트 카드 변환 실패. 아래 원본 응답을 확인해 주세요.")
                             with st.expander("🔍 디버깅 — LLM 응답 원본"):
-                                st.code(raw[:3000] if raw else "응답 없음", language="json")
+                                st.code(raw if raw else "응답 없음", language="json")  # v3.8.0: 전체 표시
             
             except json.JSONDecodeError as e:
                 st.error(f"JSON 파싱 실패: {e}")
@@ -2217,29 +2425,40 @@ with main_tabs[0]:
         st.divider()
         section_header("연재 설정", "SERIAL CONFIG")
 
+        # v3.8.0 — 저장된 연재 설정(불러온 JSON 포함)을 화면 기본값으로 사용
+        _sc = st.session_state.concept_card.get("serial_config", {}) or {}
+        _plats = list(PLATFORM_LENGTH.keys())
+        _rmodes = ["듀얼(19+15)", "19금만", "15금만"]
+        _def_rmode = _sc.get("rating_mode") if _sc.get("rating_mode") in _rmodes else (
+            "15금만" if is_minor_cast(st.session_state.concept_card) else "듀얼(19+15)")
         col_s1, col_s2, col_s3 = st.columns(3)
         with col_s1:
             platform = st.selectbox(
                 "플랫폼",
-                list(PLATFORM_LENGTH.keys()),
-                index=0,
+                _plats,
+                index=_plats.index(_sc["platform"]) if _sc.get("platform") in _plats else 0,
                 help="플랫폼별 표준 분량이 자동 설정됩니다",
             )
             lp = get_platform_length(platform)
             st.caption(f"표준: {lp['min']:,}~{lp['max']:,}자 (공백 포함)")
-            core_eps = st.number_input("Core Arc 회차", min_value=20, max_value=100, value=50, step=10)
+            core_eps = st.number_input("Core Arc 회차", min_value=20, max_value=100,
+                                       value=int(_sc.get("core_eps") or 50), step=10)
         with col_s2:
-            max_extension = st.number_input("최대 Extension 회차", min_value=0, max_value=100, value=50, step=10)
-            rating_mode = st.selectbox("수위 모드", ["듀얼(19+15)", "19금만", "15금만"])
+            max_extension = st.number_input("최대 Extension 회차", min_value=0, max_value=100,
+                                            value=int(_sc.get("max_extension", 50) or 0), step=10)
+            rating_mode = st.selectbox("수위 모드", _rmodes, index=_rmodes.index(_def_rmode))
+            if is_minor_cast(st.session_state.concept_card) and rating_mode != "15금만":
+                st.caption("🔒 미성년 주요 인물 작품 — 어떤 모드를 골라도 15금으로 집필됩니다.")
         with col_s3:
-            paywall_ep = st.number_input("과금 전환 회차", min_value=5, max_value=40, value=25, step=5)
+            paywall_ep = st.number_input("과금 전환 회차", min_value=5, max_value=40,
+                                         value=int(_sc.get("paywall_ep") or 25), step=5)
             style_strength = st.selectbox("문체 강도", ["약", "중", "강"], index=1)
             st.session_state.style_strength = style_strength
 
         style_sample = st.text_area("문체 샘플 (선택)", height=80, value=st.session_state.style_dna,
                                     placeholder="작가 고유 문체 샘플 500자 이상")
 
-        if st.button("✅ 연재 설정 저장 → STEP 2로", type="primary"):
+        if st.button("✅ 연재 설정 저장", type="primary"):
             st.session_state.concept_card["serial_config"] = {
                 "platform": platform,
                 "core_eps": core_eps,
@@ -2249,7 +2468,8 @@ with main_tabs[0]:
                 "paywall_ep": paywall_ep,
             }
             st.session_state.style_dna = style_sample
-            st.success(f"✅ 연재 설정 저장 완료 ({platform} · {lp['min']:,}~{lp['max']:,}자). STEP 2 BUILD-UP 탭으로 이동하세요.")
+            st.success(f"✅ 연재 설정 저장 완료 ({platform} · {lp['min']:,}~{lp['max']:,}자). "
+                       f"다음 단계: 화면 위쪽의 **STEP 2 BUILD-UP** 탭을 누르고 'Core Arc 생성'부터 진행하세요.")
 
 
 # ══════════════════════════════════════════════════════════════
@@ -2304,7 +2524,7 @@ with main_tabs[1]:
                     if not result:
                         st.error(f"청크 {chunk} 생성 실패.")
                         with st.expander(f"🔍 디버깅 — 청크 {chunk} LLM 응답 원본"):
-                            st.code(raw[:3000] if raw else "응답 없음", language="json")
+                            st.code(raw if raw else "응답 없음", language="json")  # v3.8.0: 전체 표시
                         break
 
                     all_blocks.extend(result.get("blocks", []))
@@ -2405,7 +2625,7 @@ with main_tabs[1]:
                         else:
                             st.error("떡밥 맵 생성 실패. 아래 원본 응답을 확인해 주세요.")
                             with st.expander("🔍 디버깅 — LLM 응답 원본"):
-                                st.code(raw[:3000] if raw else "응답 없음", language="json")
+                                st.code(raw if raw else "응답 없음", language="json")  # v3.8.0: 전체 표시
 
                 pm = st.session_state.plant_map_core
                 if pm and "plants" in pm:
@@ -2519,7 +2739,7 @@ with main_tabs[1]:
                     else:
                         st.error("주연 바이블 생성 실패.")
                         with st.expander("🔍 디버깅 — LLM 응답 원본"):
-                            st.code(raw[:3000] if raw else "응답 없음", language="json")
+                            st.code(raw if raw else "응답 없음", language="json")  # v3.8.0: 전체 표시
             
             with col_bible_2:
                 # ── 2단계: 조연 생성 ──
@@ -2594,7 +2814,7 @@ with main_tabs[1]:
                     else:
                         st.error("조연 바이블 생성 실패.")
                         with st.expander("🔍 디버깅 — LLM 응답 원본"):
-                            st.code(raw[:3000] if raw else "응답 없음", language="json")
+                            st.code(raw if raw else "응답 없음", language="json")  # v3.8.0: 전체 표시
             
             # ── 기존 버튼은 호환용으로 expander에 보존 ──
             with st.expander("🔧 기타 — 기존 통합 생성 (작은 작품 ≤3명일 때)"):
@@ -2987,7 +3207,7 @@ with main_tabs[1]:
                         else:
                             st.error(f"EP{ep_select} 플롯 생성 실패.")
                             with st.expander(f"🔍 디버깅 — EP{ep_select} 응답 원본"):
-                                st.code(raw[:3000] if raw else "응답 없음", language="json")
+                                st.code(raw if raw else "응답 없음", language="json")  # v3.8.0: 전체 표시
 
                     if ep_select in st.session_state.episode_plots:
                         plot = st.session_state.episode_plots[ep_select]
@@ -3098,7 +3318,7 @@ with main_tabs[1]:
                         if not result:
                             st.error(f"청크 {chunk} 실패.")
                             with st.expander(f"🔍 디버깅 — Extension 청크 {chunk} 응답 원본"):
-                                st.code(raw[:3000] if raw else "응답 없음", language="json")
+                                st.code(raw if raw else "응답 없음", language="json")  # v3.8.0: 전체 표시
                             break
 
                         all_ext_blocks.extend(result.get("blocks", []))
@@ -3145,7 +3365,7 @@ with main_tabs[2]:
         st.info("STEP 2에서 Core Arc를 먼저 생성하세요.")
     else:
         sub_tabs_3 = st.tabs([
-            "3-1 19금 집필",
+            "3-1 원고 집필",  # v3.8.0: 15금 작품에서도 '19금 집필'로 보이던 라벨
             "3-2 15금 변환",
             "3-3 품질 체크",
             "🔍 3-4 독자 시뮬레이터",
@@ -3165,7 +3385,9 @@ with main_tabs[2]:
 
         # ── 3-1 19금 집필 ──
         with sub_tabs_3[0]:
-            sub_header("19금 원고 집필 (Opus)")
+            sub_header("원고 집필 (Opus)" if is_minor_cast(st.session_state.concept_card)
+                       or "19" not in st.session_state.concept_card.get("serial_config", {}).get("rating_mode", "듀얼")
+                       else "19금 원고 집필 (Opus)")
 
             ep_write = st.number_input(
                 "집필할 회차",
@@ -3701,7 +3923,7 @@ with main_tabs[2]:
             else:
                 written = sorted(st.session_state.episodes_19.keys())
                 if not written:
-                    st.info("STEP 3-1에서 먼저 19금 집필하세요.")
+                    st.info("STEP 3-1 원고 집필에서 먼저 회차를 집필하세요.")
                 else:
                     ep_conv = st.selectbox("변환할 회차", written, key="ep_conv_select")
 
@@ -4682,6 +4904,13 @@ with main_tabs[2]:
                             mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                             key=f"dl_ind_15_{ep_num}",
                         )
+
+with _usage_slot:
+    _render_usage_panel()
+
+# v3.8.0 — 매 실행 끝에 자동 저장 (복구 대기 중에는 덮어쓰지 않음)
+if st.session_state.get("_autosave_checked"):
+    autosave_now()
 
 # ══════════════════════════════════════════════
 # Footer — v3.7.1: 하드코딩 "v2.6" → prompt.py의 실제 버전 표시

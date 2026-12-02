@@ -1,5 +1,5 @@
 """
-👖 BLUE JEANS WEB NOVEL ENGINE v3.7.1 — prompt.py
+👖 BLUE JEANS WEB NOVEL ENGINE v3.8.0 — prompt.py
 3단계 파이프라인 (CONCEPT → BUILD-UP → WRITING) + EXTENSION
 Core Arc 완결형 설계 + 인기 대응 확장 모드
 v2.6.4: Context-Aware Description (첫 등장 풀 / 재등장 압축 / 씬 타입 차등)
@@ -50,10 +50,11 @@ v3.7.0: [코미디 패치]
           관능 스케줄·수위 지시 차단
         · '여주' 전제 룰을 시점 인물에게 적용하는 시점 지시
 v3.7.1: 버전 번호만 갱신 (main.py 푸터 버전 표시 패치)
+v3.8.0: Core Arc 게스트형 배치 규칙(청크당 최소 15화 게스트 사연) · 1청크 국면 문구 '남녀' → '주인공과 상대역'
 © 2026 BLUE JEANS PICTURES
 """
 
-ENGINE_VERSION = "v3.7.1"
+ENGINE_VERSION = "v3.8.0"
 ENGINE_BUILD_DATE = "2026-12-02"
 
 # v3.6.0: 프롬프트 캐싱 분리 표식.
@@ -3209,7 +3210,7 @@ def build_core_arc_prompt(concept_card, core_eps=50, producer_note="",
     end_ep = min(end_block * 5, core_eps)
 
     chunk_phases_50 = {
-        1: f"도입 + 갈등 구축 (EP1~25). 세계관 진입, 남녀 첫 만남, 비밀 설정. 과금 관문(EP{paywall_ep}) 직전 최대 반전.",
+        1: f"도입 + 갈등 구축 (EP1~25). 세계관 진입, 주인공과 상대역의 첫 만남, 비밀 설정. 과금 관문(EP{paywall_ep}) 직전 최대 반전.",
         2: "중반 위기 + 완결 (EP26~50). 비밀 폭로, All Is Lost, 1차 클라이맥스, 완결. 단 Extension 여지 1~2개 열어둠.",
     }
 
@@ -3225,6 +3226,16 @@ def build_core_arc_prompt(concept_card, core_eps=50, producer_note="",
     series_block = get_series_format_block(concept_card)
     secret_ladder = get_secret_ladder_block(concept_card)
     guest_mode = _series_format(concept_card).get("episode_type") == "게스트형"
+    guest_rule = ""
+    if guest_mode:
+        # v3.8.0 — 실제 생성 결과에서 게스트 사연 회차가 일부(3~4개)에 그친 문제 보정
+        guest_rule = f"""
+[★ 게스트형 배치 규칙 — v3.8.0]
+- 이 청크 25화 중 최소 15화는 새 게스트(새 인물)의 사연이 들어오는 회차로 설계한다.
+- 게스트 사연 회차도 메인 축(비밀·로맨스)을 반드시 한 걸음 움직인다. 게스트 사연이 메인 축의 단서·계기가 되게 묶는다.
+- 사연 없는 회차(메인 축 집중 회차)는 과금 관문·폭로 직전처럼 결정적 회차에만 둔다.
+- 게스트는 회차마다 다른 인물. 이름과 '차인 사연' 한 줄을 guest 필드에 쓴다.
+"""
 
     # 19금 관능 스케줄 지시 (첫 청크에서만 전체 스케줄 생성)
     intimacy_instruction = ""
@@ -3289,7 +3300,7 @@ JSON 출력에 intimacy_schedule 필드를 반드시 포함하되, **최소 {min
 {series_block}
 
 {secret_ladder}
-
+{guest_rule}
 {CORE_ARC_DESIGN}
 
 {CLIFFHANGER_RULES}

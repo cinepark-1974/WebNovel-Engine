@@ -2856,6 +2856,13 @@ def detect_profession_category(profession_text: str) -> list:
     
     text_lower = profession_text.lower()
     matched = []
+
+    # v3.8.0 — 학생은 교육직이 아니다: "학생 (고등학교 2학년)"이 '고등학교' 키워드로
+    #          교육직(교사) Profession Pack에 잡히던 문제
+    import re as _re
+    _is_student = bool(_re.search(r"학생|[0-9일이삼]\s*학년|재학", profession_text))
+    _teacher_kw = ("교사", "교수", "강사", "선생님", "담임", "교직")
+    _skip_education = _is_student and not any(k in profession_text for k in _teacher_kw)
     
     # 경계 체크가 필요한 짧은 모호 키워드 — 다른 단어 안에 파묻히기 쉬운 것들
     AMBIGUOUS_SHORT_KEYWORDS = {"의사", "약사", "검사", "판사", "형사"}
@@ -2890,6 +2897,8 @@ def detect_profession_category(profession_text: str) -> list:
         return False
     
     for category, keywords in PROFESSION_KEYWORDS.items():
+        if category == "교육직" and _skip_education:
+            continue
         for kw in keywords:
             kw_lower = kw.lower()
             hit = False
