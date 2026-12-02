@@ -1,5 +1,5 @@
 """
-👖 BLUE JEANS WEB NOVEL ENGINE v3.10.0 — prompt.py
+👖 BLUE JEANS WEB NOVEL ENGINE v3.11.0 — prompt.py
 3단계 파이프라인 (CONCEPT → BUILD-UP → WRITING) + EXTENSION
 Core Arc 완결형 설계 + 인기 대응 확장 모드
 v2.6.4: Context-Aware Description (첫 등장 풀 / 재등장 압축 / 씬 타입 차등)
@@ -76,10 +76,21 @@ v3.10.0: [15화 점검 결과 반영]
         · 게스트형 배치 규칙 개정: '청크당 최소 15화 새 게스트' → 사연 1~2화 · 새 게스트 8~12화 ·
           끝난 게스트는 배경 · 이름 겹침 금지 (실주행 15화에 새 부원 15명, 한다온/강다온)
         · 시리즈 포맷 블록: 지난 게스트는 회차당 최대 2명만 짧게
+v3.11.0: [1020 · 앞 4화 · 로맨스 축 — 차인부 EP1~15 점검 후속]
+        · is_fast_mode / FAST_PACE_RULE / get_pacing_block(fast=) — 1020 빠른 전개 (회차마다 판 전환,
+          직전 클리프행어 다음 순간에서 시작, 장면 4~5개, 대사 50%, 독백 장면당 두 줄)
+        · FRONT_EPISODES_RULE / get_front_episodes_block — EP1~4 키득·공감·뭉클 + 작은 클라이맥스 +
+          4화 안에 핵심 아이러니·로맨스 불씨·감정의 핵심
+        · get_romance_block — 메인·서브 커플, 회차마다 로맨스 진전 한 가지, 미성년 15금 설렘 범위,
+          설렘은 행동으로(A23 보완). Core Arc에 romance 필드 + 청크당 설렘 정점 5회 이상
+          (이전엔 미성년 잠금이 관능 스케줄과 함께 설렘 일정까지 지워 50화 계획표에 로맨스 회차 1개)
+        · Core Arc: 1020 페이싱(5화 안팎 국면 전환) · 게스트 사연 후보(guest_pool) 우선 사용
+        · 회차 플롯 JSON에 romance · beats 항목, 요약 호출에 [세 장면] 구획 · parse_beats
+        · READER_PERSONAS '1020 여성 (학원·로코)' (수치 통계 없이 집필 지시용)
 © 2026 BLUE JEANS PICTURES
 """
 
-ENGINE_VERSION = "v3.10.0"
+ENGINE_VERSION = "v3.11.0"
 ENGINE_BUILD_DATE = "2026-12-02"
 
 # v3.6.0: 프롬프트 캐싱 분리 표식.
@@ -572,11 +583,21 @@ def get_character_flags_block(concept_dict):
 # =================================================================
 # [2-2C] PACING GUIDE — 3막 페이싱 균형 (v2.4 신규)
 # =================================================================
-def get_pacing_block(ep, total_eps):
-    """회차 번호와 총 회차로 3막 구조 페이싱 가이드 생성."""
+def get_pacing_block(ep, total_eps, fast=False):
+    """회차 번호와 총 회차로 3막 구조 페이싱 가이드 생성. v3.11.0: fast(1020 모드)."""
     if not total_eps or total_eps < 10:
         return ""
     ratio = ep / total_eps
+    if fast:
+        if ep <= 4:
+            return (f"[페이싱 — 앞 4화 (EP{ep}/{total_eps}) · 1020 모드]\n"
+                    "★ 셋업은 사건 속에서. 작품의 엑기스(웃음·공감·뭉클·로맨스 불씨)를 먼저 보여 준다")
+        if ratio <= 0.7:
+            return (f"[페이싱 — 상승 구간 (EP{ep}/{total_eps}, {ratio*100:.0f}%) · 1020 모드]\n"
+                    "★ 회차마다 판이 바뀐다. 갈등·관계가 매 회차 한 칸씩 올라간다\n"
+                    "★ 5화 안팎마다 국면을 바꾼다 (같은 국면 반복 금지)")
+        return (f"[페이싱 — 결말 구간 (EP{ep}/{total_eps}, {ratio*100:.0f}%) · 1020 모드]\n"
+                "★ 떡밥 회수와 감정 정산을 매 회차 하나씩. 늘어지지 않게 회차마다 결정적 장면 하나")
     if ratio <= 0.3:
         return f"""
 [페이싱 — 1막 구간 (EP{ep}/{total_eps}, 전체의 {ratio*100:.0f}% 지점)]
@@ -712,6 +733,100 @@ MINOR_CAST_GUARD = """[★★★ 미성년 등장인물 보호 — v3.7.0 · 모
 - 성적 접촉·성적 시선·신체 부위를 성적으로 묘사하는 문장 금지
 - 로맨스는 감정·고백·질투·손잡기·포옹까지
 - 19금 관능 지시(A17·A18·수위 스케줄)는 이 작품에 적용하지 않는다"""
+
+
+# =================================================================
+# v3.11.0 — 1020 빠른 전개 · 앞 4화 · 로맨스 축 · 세 장면(키득·공감·뭉클)
+#   차인부 EP1~15 점검: 1~4화가 소개 구간처럼 흘렀고(뭉클 장면 0, 로맨스 불씨 0),
+#   15화 동안 설렘 신호 4번, 6~15화가 탐문 한 단계로 10화. 막 구분 지시가 EP1~15를
+#   '갈등은 시작 단계'로 묶고, 미성년 잠금이 관능 스케줄과 함께 설렘 일정까지 지웠음.
+# =================================================================
+def is_fast_mode(concept):
+    """1020 빠른 전개 모드 — 시리즈 포맷 체크 또는 타겟 독자 1020."""
+    c = concept or {}
+    return bool(_series_format(c).get("fast_pace")) or "1020" in str(c.get("target_persona", ""))
+
+
+def is_romance_work(concept):
+    """로맨스 축이 있는 작품 (장르 또는 상대역·서브 커플 존재)."""
+    c = concept or {}
+    g = str(c.get("genre", ""))
+    return (any(k in g for k in ("로맨스", "러브", "로코", "로판"))
+            or bool(c.get("love_interests")) or bool(_series_format(c).get("sub_couples")))
+
+
+FRONT_EPISODES_RULE = """[★ 앞 4화 규칙 — EP{ep} · v3.11.0]
+독자는 1~4화에서 남을지 떠날지 정한다. 이 회차는 소개 구간이 아니라 작품의 가장 맛있는 장면을 먼저 보여 주는 회차다.
+- 이 회차 안에 반드시 셋 다: ① 키득 — 소리 내 웃게 되는 장면 하나 ② 공감 — 독자가 '나도 겪어 봤다' 하는 순간 하나
+  ③ 뭉클 — 인물의 진심이 새어 나오는 짧은 장면 하나 (설명 말고 행동·대사로)
+- 회차마다 작은 클라이맥스 하나 (판이 뒤집히거나 관계가 한 칸 바뀌는 순간)
+- 4화가 끝날 때까지 다 드러나야 하는 것: 작품의 핵심 아이러니 · 로맨스 불씨 · 감정의 핵심(인물이 왜 아픈지)
+- 세계관 설명은 사건 속에서 한 줄씩. 설명 문단으로 멈추지 않는다"""
+
+
+def get_front_episodes_block(ep):
+    return FRONT_EPISODES_RULE.format(ep=ep) if ep and int(ep) <= 4 else ""
+
+
+FAST_PACE_RULE = """[★ 빠른 전개 — 1020 모드 · v3.11.0]
+- 회차마다 판이 바뀌는 사건 하나 + 관계 변화 하나. 같은 국면을 두 회차 이상 끌지 않는다
+- 회차 첫 장면은 직전 클리프행어의 바로 다음 순간에서 시작한다 (어제 일 정리·요약으로 시작 금지)
+- 장면 4~5개, 장면당 1,000자 안팎. 장면 하나가 길어지면 쪼갠다
+- 대사 비율 50% 이상, 지문 문단은 3줄 이하. 단톡·문자 화면은 대사로 친다
+- 시점 인물의 속마음 계산·독백은 장면당 한 번, 두 줄까지"""
+
+
+ROMANCE_ACTION_EXAMPLES = ("설렘은 상투구(심장·숨·얼굴 붉힘) 대신 행동으로 보인다 — 예: 빵을 반으로 나눠 큰 쪽을 건네는 손, "
+                           "우산을 한쪽으로 기울여 젖는 어깨, 대답 대신 고쳐 쓰는 메모, 이름을 한 번도 틀리지 않는 것, "
+                           "둘만 남자 괜히 커지는 목소리")
+
+
+def get_romance_block(concept, ep=None, for_write=False):
+    """로맨스 축 지시 — 메인 커플 + 서브 커플 + 회차별 진전 (v3.11.0)."""
+    if not is_romance_work(concept):
+        return ""
+    sf = _series_format(concept)
+    lines = ["[로맨스 축 — v3.11.0]"]
+    lis = [x.get("name", "") for x in (concept or {}).get("love_interests", []) if isinstance(x, dict)]
+    prot = ((concept or {}).get("protagonist") or {}).get("name", "")
+    if prot and lis:
+        lines.append(f"메인 커플: {prot} × {', '.join(n for n in lis if n)}")
+    for c in sf.get("sub_couples") or []:
+        if isinstance(c, dict) and c.get("pair"):
+            extra = " / ".join(x for x in (c.get("start", ""), c.get("progress", "")) if x)
+            lines.append(f"서브 커플: {c['pair']}" + (f" — {extra}" if extra else ""))
+    if for_write:
+        lines.append("★ 이번 회차에 로맨스 진전 한 가지를 반드시 장면으로 쓴다 (플롯의 romance 항목 또는 씬 지시를 따른다).")
+    else:
+        lines.append("★ 회차마다 로맨스 진전 한 가지(메인 또는 서브 커플)를 설계한다. 사건만 있고 마음이 멈춘 회차 금지.")
+    if is_minor_cast(concept):
+        lines.append("★ 미성년 작품: 15금 설렘까지 — 손 닿음·우산·질투·오해·고백 미수·단둘이 남음. 신체 접촉 묘사는 손·어깨까지.")
+    lines.append(ROMANCE_ACTION_EXAMPLES)
+    return "\n".join(lines)
+
+
+def needs_beat_check(concept):
+    """세 장면(키득·공감·뭉클) 점검 대상 — 로코·코미디·1020 모드."""
+    g = str((concept or {}).get("genre", ""))
+    return is_fast_mode(concept) or any(k in g for k in ("러브코미디", "로코", "코미디"))
+
+
+def parse_beats(raw):
+    """요약 응답의 [세 장면] 구획 → {'키득':..., '공감':..., '뭉클':...} (없으면 빈 값)."""
+    out = {"키득": "", "공감": "", "뭉클": ""}
+    if not raw or "[세 장면]" not in raw:
+        return None
+    import re as _re
+    block = raw.split("[세 장면]", 1)[1]
+    block = _re.split(r"^\s*\[(요약|새 확정 사실|충돌|비밀 단계 위반)\]\s*$", block, flags=_re.M)[0]
+    for ln in block.split("\n"):
+        ln = ln.strip().lstrip("-•· ").strip()
+        for k in out:
+            if ln.startswith(k):
+                v = ln[len(k):].lstrip(" :：-").strip()
+                if v and v not in ("없음", "(없음)", "없음."):
+                    out[k] = v
+    return out
 
 
 def get_series_format_block(concept):
@@ -1691,6 +1806,16 @@ def build_contextual_description_block(characters_full_data, ep_number,
 # =================================================================
 # 타겟 독자층별 몰입 조건 프리셋
 READER_PERSONAS = {
+    # v3.11.0 — 학원·로코를 10대 후반~20대 초반이 함께 읽는 경우 (수치 통계 없음 · 집필 지시용)
+    "1020 여성 (학원·로코)": {
+        "consumption_time": "등하교·쉬는 시간·자기 전, 한 화를 한 호흡에",
+        "motivation": "키득거림, '나도 저랬어' 공감, 마지막 장면의 뭉클함, 설렘",
+        "preferred_genres": "학원물 · 로맨스 코미디 · 청춘물",
+        "preferred_hooks": "웃긴 상황의 정점, 들킬 뻔한 비밀, 설렘 직전에 끊기, 친구 무리의 반응",
+        "identification": "높음 — 차이고·들키고·눈치 보는 순간에 자기를 겹쳐 본다",
+        "payment": "무료 회차로 판단 — 앞 4화가 결정적",
+        "tone_preference": "빠른 호흡, 대사·단톡 중심, 짧은 문단. 설명보다 장면, 감성은 마지막 한 줄에만",
+    },
     "10대 여성": {
         "consumption_time": "거의 매일 (57.6%)",
         "motivation": "일탈, 감정 해소, 감수성 자극",
@@ -2793,7 +2918,7 @@ def build_parse_brief_prompt(brief_text):
   "formula_tags": ["환생","역하렘","치정" 등 해당되는 태그만],
   "primary_motif": "회귀|빙의|환생|귀환|차원이동|일상 중 하나",
   "secondary_motif": "성장물|먼치킨물|사이다물|시한부물|책빙의물|육아물|법정물|학원물|아이돌물|전문직물|연예계물|헌터물 중 하나 (없으면 빈 문자열)",
-  "target_persona": "10대 여성|20~30대 여성|20~30대 남성|40대 이상 여성|청소년 남성 중 하나",
+  "target_persona": "1020 여성 (학원·로코)|10대 여성|20~30대 여성|20~30대 남성|40대 이상 여성|청소년 남성 중 하나",
   "narrative_tone": "15금 일반|19금 치정 로맨스 (리디 성인관 톤)|19금 판타지 (왕좌의 게임 톤)|19금 현판 (문피아 남성향 톤)|19금 게임판타지 (남성향)|조아라 노블레스 톤 중 하나",
   "formula_main": "",
   "formula_sub": "",
@@ -3354,6 +3479,32 @@ JSON 출력에 intimacy_schedule 필드를 반드시 포함하되, **최소 {min
     if chunk == 2 and adult_ok:
         ext_intimacy = "\n[참고] 이전 청크의 intimacy_schedule을 이어받아 후반부(26~50화) 관능 씬 배치 유지."
 
+    fast = is_fast_mode(concept_card)
+    if fast:
+        core_pacing = f"""[페이싱 — 1020 빠른 전개 · v3.11.0]
+★ 앞 4화에 작품의 엑기스를 먼저: 핵심 아이러니 · 로맨스 불씨 · 감정의 핵심 · 포맷 장치의 웃음 정점
+★ 5화 안팎마다 국면을 바꾼다. 같은 국면(예: 탐문)을 10화씩 끌지 않는다
+★ 회차마다 판이 바뀌는 사건 하나 + 관계 변화 하나
+★ 결말 구간({int(core_eps*0.8)+1}~{core_eps}화)은 회차마다 결정적 장면 하나 — 늘어지지 않게"""
+    else:
+        core_pacing = f"""[3막 페이싱 엄수 규칙]
+★ 1막 (1~{int(core_eps*0.3)}화, 30%): 셋업·관계 형성
+★ 2막 ({int(core_eps*0.3)+1}~{int(core_eps*0.7)}화, 40%): 긴장 상승·위기
+★ 3막 ({int(core_eps*0.7)+1}~{core_eps}화, 30%): 클라이맥스·해결
+★ 결혼/임신 같은 관계 정점은 최소 {int(core_eps*0.75)}화 이후 배치
+★ 3막을 5~10화로 몰아붙이지 말 것 — 급전개는 독자 이탈 유발"""
+    front_rule = ("[★ 앞 4화 — v3.11.0] EP1~4는 소개 구간이 아니다. 회차마다 키득(웃음)·공감·뭉클 장면과 작은 클라이맥스를 갖게 설계하고, "
+                  "4화 안에 핵심 아이러니·로맨스 불씨·감정의 핵심을 다 드러낸다.") if chunk == 1 else ""
+    romance_rule = ""
+    if is_romance_work(concept_card):
+        romance_rule = get_romance_block(concept_card) + (
+            "\n★ 이 청크 25화 중 설렘이 정점에 이르는 회차를 최소 5개 둔다 (유형을 겹치지 않게: "
+            "손 닿음 · 우산/비 · 질투 · 오해 · 고백 미수 · 단둘이 남음 · 서브 커플의 진전)")
+    _pool = [x for x in (_series_format(concept_card).get("guest_pool") or []) if str(x).strip()]
+    guest_pool_block = ""
+    if _pool and guest_mode:
+        guest_pool_block = ("[게스트 사연 후보 — 작가가 고른 것 · 앞 회차부터 우선 사용 · v3.11.0]\n"
+                            + "\n".join(f"- {x}" for x in _pool))
     return f"""[TASK] Core Arc {core_eps}화 설계 — 청크 {chunk}/{total_chunks} (EP{start_ep}~{end_ep})
 
 [컨셉 카드]
@@ -3385,13 +3536,11 @@ JSON 출력에 intimacy_schedule 필드를 반드시 포함하되, **최소 {min
 
 {CLIFFHANGER_REALITY_FILTER}
 
-[3막 페이싱 엄수 규칙]
-★ 1막 (1~{int(core_eps*0.3)}화, 30%): 셋업·관계 형성
-★ 2막 ({int(core_eps*0.3)+1}~{int(core_eps*0.7)}화, 40%): 긴장 상승·위기
-★ 3막 ({int(core_eps*0.7)+1}~{core_eps}화, 30%): 클라이맥스·해결
-★ 결혼/임신 같은 관계 정점은 최소 {int(core_eps*0.75)}화 이후 배치
-★ 3막을 5~10화로 몰아붙이지 말 것 — 급전개는 독자 이탈 유발
+{core_pacing}
 
+{front_rule}
+{romance_rule}
+{guest_pool_block}
 {PAYWALL_DESIGN}
 
 {_pn_block(producer_note)}{prev_block}{paywall_note}{intimacy_instruction}{ext_intimacy}
@@ -3417,7 +3566,7 @@ JSON 출력에 intimacy_schedule 필드를 반드시 포함하되, **최소 {min
           "summary": "핵심 사건 1줄 30자 이내",
           "cliffhanger_type": "Slap|Reveal|Reversal|Arrival|Choice|Threat|Tears",
           "cliffhanger": "클리프행어 내용 1줄",
-          "plant_or_payoff": "P:떡밥명 또는 H:떡밥명 또는 R:떡밥명 또는 없음"{(','+chr(10)+'          "guest": "이번 사연의 게스트 인물과 사연 한 줄 (사연 없는 회차는 없음)",'+chr(10)+'          "secret_stage": "비밀 노출 단계표의 현재 단계 이름"') if guest_mode else ''}
+          "plant_or_payoff": "P:떡밥명 또는 H:떡밥명 또는 R:떡밥명 또는 없음"{(','+chr(10)+'          "romance": "이번 회차 로맨스 진전 한 줄 (어느 커플이 무엇을)"') if is_romance_work(concept_card) else ''}{(','+chr(10)+'          "guest": "이번 사연의 게스트 인물과 사연 한 줄 (사연 없는 회차는 없음)",'+chr(10)+'          "secret_stage": "비밀 노출 단계표의 현재 단계 이름"') if guest_mode else ''}
         }}
       ]
     }}
@@ -3950,7 +4099,7 @@ def build_episode_plot_prompt(arc_block, plant_map, ep_number,
     """회차 플롯 설계 + 제목 생성. v2.4: 캐릭터 플래그 + 페이싱 + 씬 수 강제 + 관능 지시."""
     # v2.4 신규 블록
     character_flags = get_character_flags_block(concept_dict or {})
-    pacing_block = get_pacing_block(ep_number, total_eps)
+    pacing_block = get_pacing_block(ep_number, total_eps, fast=is_fast_mode(concept_dict))
     intimacy_directive = get_intimacy_schedule_for_ep(intimacy_schedule, ep_number)
     # v3.7.0 — 미성년 작품 관능 지시 차단 + 시리즈 포맷·비밀 단계
     if is_minor_cast(concept_dict):
@@ -3993,10 +4142,16 @@ def build_episode_plot_prompt(arc_block, plant_map, ep_number,
 
 {pacing_block}
 
+{get_front_episodes_block(ep_number)}
+
+{FAST_PACE_RULE if is_fast_mode(concept_dict) else ""}
+
+{get_romance_block(concept_dict, ep_number)}
+
 {intimacy_directive}
 
 [씬 구성 엄수 규칙]
-★ 반드시 3~4씬으로 구성 (2씬은 분량 부족, 5씬 이상은 밀도 저하)
+{"★ 4~5씬으로 구성 (1020 모드 · 씬당 1,000자 안팎)" if is_fast_mode(concept_dict) else "★ 반드시 3~4씬으로 구성 (2씬은 분량 부족, 5씬 이상은 밀도 저하)"}
 ★ 각 씬은 장소·인물·갈등·결과가 명시되어야 함
 ★ 씬 간 시간·공간 전환이 있어야 함 (한 장면 연속 금지)
 ★ 각 씬에 떡밥 심기/회수/힌트가 최소 1개씩 배치 권장
@@ -4020,7 +4175,7 @@ def build_episode_plot_prompt(arc_block, plant_map, ep_number,
       {{"scene_no":3,"location":"","characters":[],"conflict":"","outcome":"","plant_or_payoff":""}}
     ],
     "emotion_arc": "감정 곡선 (2~3개 지점, 마지막은 훅 연결)"
-  }},
+  }},{(chr(10) + '  "romance": "이번 회차 로맨스 진전 한 가지 — 어느 커플이 어느 씬에서 무엇을 하는지",') if is_romance_work(concept_dict) else ""}{(chr(10) + '  "beats": {"키득": "씬 번호와 장면", "공감": "씬 번호와 장면", "뭉클": "씬 번호와 장면"},') if (needs_beat_check(concept_dict) or ep_number <= 4) else ""}
   "cliffhanger": {{"type":"","content":"","next_ep_connection":""}}
 }}""".strip()
 
@@ -4486,7 +4641,7 @@ def build_episode_write_prompt(episode_plot, characters, style_dna,
     persona_block = get_reader_persona_block(target_persona)
     # v2.4 신규
     character_flags = get_character_flags_block(concept_dict or {})
-    pacing_block = get_pacing_block(ep_number, total_eps) if ep_number and total_eps else ""
+    pacing_block = get_pacing_block(ep_number, total_eps, fast=is_fast_mode(concept_dict)) if ep_number and total_eps else ""
     intimacy_directive = get_intimacy_schedule_for_ep(intimacy_schedule, ep_number) if ep_number else ""
     # v3.7.0 — 미성년 작품은 등급 설정과 무관하게 15금 · 관능 지시 차단
     if is_minor_cast(concept_dict):
@@ -4618,6 +4773,12 @@ def build_episode_write_prompt(episode_plot, characters, style_dna,
 
 {pacing_block}
 
+{get_front_episodes_block(ep_number)}
+
+{FAST_PACE_RULE if is_fast_mode(concept_dict) else ""}
+
+{get_romance_block(concept_dict, ep_number, for_write=True)}
+
 {intimacy_directive}
 
 {prev_ai_feedback}
@@ -4642,7 +4803,7 @@ def build_episode_write_prompt(episode_plot, characters, style_dna,
 ★★★ 분량 절대 규칙 ★★★
 - 본문 분량: 최소 {min_len}자 이상, 목표 {target_len}자, 최대 {max_len}자 (★공백 포함, 회차 제목 제외★)
 - {min_len}자 미만은 "분량 미달", {max_len}자 초과는 "분량 초과"로 둘 다 실패 처리됨 (v3.9.0)
-- 씬 3~4개. 4개면 씬당 약 {target_len // 4:,}자, 3개면 씬당 약 {target_len // 3:,}자 — 합이 목표 {target_len:,}자 근처가 되게 한다
+{"- 씬 4~5개. 5개면 씬당 약 " + format(target_len // 5, ",") + "자, 4개면 씬당 약 " + format(target_len // 4, ",") + "자 — 합이 목표 " + format(target_len, ",") + "자 근처가 되게 한다 (1020 모드)" if is_fast_mode(concept_dict) else "- 씬 3~4개. 4개면 씬당 약 " + format(target_len // 4, ",") + "자, 3개면 씬당 약 " + format(target_len // 3, ",") + "자 — 합이 목표 " + format(target_len, ",") + "자 근처가 되게 한다"}
 - 더 흔한 실패는 미달 쪽이다: 마지막 씬(훅)을 서둘러 닫지 말고 끝까지 장면으로 쓴 뒤 {max_len:,}자 안에서 끊는다 (v3.9.1)
 - 짧게 요약하지 말고 장면을 충실히 전개하되, 플롯에 없는 장면을 덧붙여 늘리지 않는다
 - 분량은 대사를 한 번 더 주고받게 하고, 인물이 한 번 더 선택하게 해서 채울 것 (v3.6.1)
@@ -4650,14 +4811,14 @@ def build_episode_write_prompt(episode_plot, characters, style_dna,
 
 [구조 분배 — {target_len}자 기준]
 - 플랫폼: {platform} (표준 {min_len}~{max_len}자)
-- 도입(15%): {intro_min}~{intro_max}자 — 직전 회차 연결 + 본 회차 진입
+- 도입(15%): {intro_min}~{intro_max}자 — {"직전 클리프행어의 바로 다음 순간에서 시작 (어제 정리·요약 금지)" if is_fast_mode(concept_dict) else "직전 회차 연결 + 본 회차 진입"}
 - 전개(70%): {dev_min}~{dev_max}자 — 3~4씬 충실 전개
 - 훅(15%): {hook_min}~{hook_max}자 — 클리프행어 + 다음 회차 예고
 
 [집필 원칙]
 - 클리프행어는 플롯 지정 유형/내용 준수
 - 리캡은 자연스럽게 녹이기 (직접 요약 금지)
-- 대사 비율 40% 이상
+- 대사 비율 {"50" if is_fast_mode(concept_dict) else "40"}% 이상
 - ★ 웹소설식 줄바꿈: 문장마다 줄바꿈, 문단(2~4줄) 사이 빈 줄 하나
 - ★ 대사-지문 반드시 분리 (영어권식 "said" 뒤붙이기 금지)
 - AI Anti-Pattern A1~A23 준수 (A23 AI 문체 지문은 집필 직후 자동 검사됨)
@@ -4776,7 +4937,7 @@ def build_quality_check_prompt(episode_text, episode_number, characters,
 }}""".strip()
 
 
-def build_episode_summary_prompt(episode_text, episode_number, fact_ledger="", secret_check=""):
+def build_episode_summary_prompt(episode_text, episode_number, fact_ledger="", secret_check="", beat_check=False):
     """완료 회차 요약 + 확정 사실 대장 + 설정 충돌 검사 (v3.9.0 — 추가 호출 없이 같은 요약 호출에서).
 
     출력은 [요약] [새 확정 사실] [충돌] 세 구획. parse_summary_output()으로 나눈다.
@@ -4819,7 +4980,13 @@ def build_episode_summary_prompt(episode_text, episode_number, fact_ledger="", s
   앞당겨 쓴 곳만 쓴다 (작가가 짠 플롯·클리프행어로 의도된 다리 놓기는 제외).
   형식: - "원고 인용(짧게)" : 어느 단계의 무엇을 어겼는지 한 줄
 - 단계에서 허용한 것은 쓰지 않는다. 추측은 쓰지 않는다. 최대 3줄
-- 없으면 '- 없음'""" if secret_check else "")
+- 없으면 '- 없음'""" if secret_check else "") + ("""
+
+[세 장면]
+- 키득: 이번 원고에서 독자가 소리 내 웃을 장면 하나를 짧게 인용 (없으면 '없음')
+- 공감: 독자가 '나도 겪어 봤다' 할 순간 하나 (없으면 '없음')
+- 뭉클: 인물의 진심이 새어 나오는 장면 하나 (없으면 '없음')
+- 억지로 고르지 않는다. 약하면 '없음'""" if beat_check else "")
 
 
 def parse_summary_output(raw):
@@ -4833,7 +5000,7 @@ def parse_summary_output(raw):
     text = raw.strip()
     if "[요약]" not in text:
         return text, [], []
-    parts = _re.split(r"^\s*\[(요약|새 확정 사실|충돌|비밀 단계 위반)\]\s*$", text, flags=_re.M)
+    parts = _re.split(r"^\s*\[(요약|새 확정 사실|충돌|비밀 단계 위반|세 장면)\]\s*$", text, flags=_re.M)
     sec = {}
     for i in range(1, len(parts) - 1, 2):
         sec[parts[i]] = parts[i + 1].strip()
@@ -4870,7 +5037,7 @@ def parse_secret_violations(raw):
     if not raw or "[비밀 단계 위반]" not in raw:
         return []
     block = raw.split("[비밀 단계 위반]", 1)[1]
-    block = _re.split(r"^\s*\[(요약|새 확정 사실|충돌)\]\s*$", block, flags=_re.M)[0]
+    block = _re.split(r"^\s*\[(요약|새 확정 사실|충돌|세 장면)\]\s*$", block, flags=_re.M)[0]
     out = []
     for ln in block.split("\n"):
         ln = ln.strip()

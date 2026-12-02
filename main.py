@@ -1,5 +1,5 @@
 """
-👖 BLUE JEANS WEB NOVEL ENGINE v3.10.0 — main.py
+👖 BLUE JEANS WEB NOVEL ENGINE v3.11.0 — main.py
 3단계 파이프라인 (CONCEPT → BUILD-UP → WRITING) + EXTENSION
 Core Arc 완결형 설계 + 인기 대응 확장 모드
 v3.0: Phase A 데이터 모듈 통합 (motifs/character/market/strategy)
@@ -104,6 +104,9 @@ v3.10.0: [15화 점검 결과 반영]
           다음 회차 프롬프트에 넣어 피하게 함 + 원고 영역에 표시 (무비용 · 포맷 장치 낱말은 제외)
         · 🔐 비밀 단계 위반 — 요약 호출에서 단계표와 대조 (추가 호출 없음), 이전 회차는 점검 버튼(1회)
         · 게스트 과밀 방지 규칙 (prompt.py 참조)
+v3.11.0: STEP 1 시리즈 포맷에 ⚡ 빠른 전개(1020 모드) · 서브 커플 · 게스트 사연 후보 칸
+        · 🎭 세 장면(키득·공감·뭉클) 점검 — 요약 호출에서 함께 (추가 비용 없음), 빈 칸 표시
+          (로코·코미디·1020 작품 + 모든 작품의 EP1~4)
 © 2026 BLUE JEANS PICTURES
 """
 
@@ -141,6 +144,7 @@ from prompt import (
     detect_narration_person,  # v3.8.2
     parse_summary_output, format_fact_ledger, build_episode_trim_prompt,  # v3.9.0
     parse_secret_violations, build_secret_check_text,  # v3.10.0
+    parse_beats, needs_beat_check, is_fast_mode,  # v3.11.0
     # v3.0 Phase D — 기획서 자동 변환
     build_brief_to_seed_prompt, build_brief_episode_extraction_prompt,
 )
@@ -380,7 +384,7 @@ render_header("WEB NOVEL ENGINE", tagline="SERIALIZED WEB NOVEL")
 
 # v3.9.2: Streamlit Cloud는 GitHub 반영 시 main.py만 새로 읽고, 이미 불러온 prompt.py 등은 옛 것을
 #   그대로 쓰는 경우가 있음 (실주행: main은 v3.9.1, 푸터는 v3.9.0). 짝이 안 맞으면 알림.
-MAIN_VERSION = "v3.10.0"
+MAIN_VERSION = "v3.11.0"
 try:
     from prompt import ENGINE_VERSION as _PV
 except ImportError:
@@ -923,6 +927,7 @@ defaults = {
     "fact_ledger": [],                   # [{ep, fact}]
     "ledger_backfilled": [],             # v3.9.1 대장 채우기를 마친 회차
     "secret_reports": {},                # v3.10.0 회차별 비밀 단계 위반
+    "beat_reports": {},                  # v3.11.0 회차별 키득·공감·뭉클
     "continuity_reports": {},            # {ep: [충돌 설명]}
     "effort_episode": "low",             # 본문 집필(Opus) 추론 강도 (v3.8.0: low 기본)
     "effort_other": "low",               # 그 밖의 호출(Sonnet) 추론 강도
@@ -1073,6 +1078,7 @@ PROJECT_KEYS = [
     "ledger_backfilled",    # v3.9.1
     "continuity_reports",   # v3.9.0
     "secret_reports",       # v3.10.0
+    "beat_reports",         # v3.11.0
 ]
 
 
@@ -1099,6 +1105,7 @@ LENGTH_NEAR_MIN = 100   # v3.9.1: 최소 분량에 이만큼 이하로 모자라
 DIRECT_FORM_KEYS = (
     "pname", "pgoal", "pneed", "pflaw", "pprof",
     "sf_type", "sf_unit", "sf_pov", "sf_narr", "sf_minor", "sf_tpl", "sf_devices",
+    "sf_fast", "sf_couples", "sf_pool",
     "st_secret", "st_holder", "st_seeker", "st_reveal", "st_stages", "st_leaks",
     "direct_primary_motif", "direct_secondary_motif", "direct_target_persona",
     "direct_narrative_tone", "direct_is_antihero", "direct_naming_style",
@@ -1146,7 +1153,7 @@ def restore_project_snapshot(snap):
         val = snap[k]
         # episodes_*, episode_plots는 키를 다시 int로
         if k in ("episode_plots", "episodes_19", "episodes_15", "episode_summaries", "continuity_reports",
-                 "secret_reports"):
+                 "secret_reports", "beat_reports"):
             if isinstance(val, dict):
                 try:
                     val = {int(kk): vv for kk, vv in val.items()}
@@ -2092,6 +2099,9 @@ with main_tabs[0]:
                                        key=_dk("sf_narr"))
                 sf_minor = st.checkbox("미성년 주요 인물 (고등학생 등) — 19금 관능 룰 전면 차단",
                                        value=bool(sf.get("minor_cast")), key=_dk("sf_minor"))
+                sf_fast = st.checkbox("⚡ 빠른 전개 (1020 모드) — 앞 4화 엑기스 · 회차마다 판 전환 · 장면 4~5개 · 대사 50%",
+                                      value=bool(sf.get("fast_pace")), key=_dk("sf_fast"),
+                                      help="타겟 독자를 '1020 여성 (학원·로코)'로 고르면 자동으로 켜집니다.")
             with c_sf2:
                 sf_tpl = st.text_area("사연 회차 구성", value=sf.get("episode_template", ""), height=68,
                                       key=_dk("sf_tpl"),
@@ -2102,6 +2112,19 @@ with main_tabs[0]:
                                     for d in sf.get("format_devices", []) if isinstance(d, dict)),
                     height=100, key=_dk("sf_devices"),
                     placeholder="비참 배틀 | 가장 비참하게 차인 사람이 부장, 소파 차지 | 사연마다",
+                )
+                sf_couples_text = st.text_area(
+                    "서브 커플 (한 줄에 하나: 인물A × 인물B | 시작 계기 | 진전 방식) · v3.11.0",
+                    value="\n".join(f"{c.get('pair','')} | {c.get('start','')} | {c.get('progress','')}"
+                                    for c in sf.get("sub_couples", []) if isinstance(c, dict)),
+                    height=80, key=_dk("sf_couples"),
+                    placeholder="세라 × 태양 | 점수 심사로 서로의 사연을 깎아내림 | 둘 다 '도윤 때문에 비참'에서 통함",
+                )
+                sf_pool_text = st.text_area(
+                    "게스트 사연 후보 (한 줄에 하나 · Core Arc가 앞 회차부터 우선 사용) · v3.11.0",
+                    value="\n".join(str(x) for x in sf.get("guest_pool", [])),
+                    height=80, key=_dk("sf_pool"),
+                    placeholder="모이솔: '급식 먼저 드세요'를 거절인 줄 모르고 한 달간 급식 줄 양보",
                 )
             st.markdown("**비밀 노출 단계** — 주인공이 숨기는 비밀이 언제, 얼마나 드러나는지")
             c_st1, c_st2 = st.columns(2)
@@ -2132,7 +2155,8 @@ with main_tabs[0]:
 
         series_format_new = {}
         if (sf_type == "게스트형" or sf_dev_text.strip() or st_secret.strip()
-                or sf_pov.strip() or sf_minor or not sf_narr.startswith("자동")):
+                or sf_pov.strip() or sf_minor or not sf_narr.startswith("자동")
+                or sf_fast or sf_couples_text.strip() or sf_pool_text.strip()):
             series_format_new = {
                 "episode_type": sf_type,
                 "guest_unit": sf_unit,
@@ -2142,6 +2166,10 @@ with main_tabs[0]:
                 "pov_character": sf_pov,
                 "narration": "" if sf_narr.startswith("자동") else sf_narr,
                 "minor_cast": sf_minor,
+                "fast_pace": sf_fast,  # v3.11.0
+                "sub_couples": [{"pair": a, "start": b, "progress": c}
+                                for a, b, c in _rows(sf_couples_text, 3) if a],
+                "guest_pool": [ln.strip() for ln in sf_pool_text.split("\n") if ln.strip()],
                 "secret_track": {
                     "secret": st_secret, "holder": st_holder, "seeker": st_seeker,
                     "reveal_ep": int(st_reveal) or None,
@@ -3790,6 +3818,7 @@ with main_tabs[2]:
                                 result, ep_write,
                                 fact_ledger=format_fact_ledger(_ledger, upto_ep=ep_write),
                                 secret_check=build_secret_check_text(concept, ep_write),  # v3.10.0
+                                beat_check=needs_beat_check(concept) or ep_write <= 4,  # v3.11.0
                             ),
                             MAX_TOKENS_ANALYSIS,
                             label=f"EP{ep_write} 요약·사실 대장·충돌 검사",
@@ -3804,6 +3833,9 @@ with main_tabs[2]:
                         st.session_state.setdefault("continuity_reports", {})[ep_write] = _conf
                         st.session_state.setdefault("secret_reports", {})[ep_write] = \
                             parse_secret_violations(summary_raw)  # v3.10.0
+                        _beats = parse_beats(summary_raw)  # v3.11.0
+                        if _beats is not None:
+                            st.session_state.setdefault("beat_reports", {})[ep_write] = _beats
                         
                         # ★ v3.0+ 회차마다 즉시 백업 다운로드 버튼 노출
                         # 회차 집필이 가장 큰 작업이므로 매 회차 백업 권장
@@ -4146,6 +4178,17 @@ with main_tabs[2]:
                                        "원고는 바뀌지 않았습니다. 고칠지는 작가가 정합니다.")
                             for _x in _sv:
                                 st.markdown(f"- {_x}")
+
+                    # ── v3.11.0 세 장면 — 키득·공감·뭉클 (요약 호출에서 함께 나옴 · 추가 비용 없음) ──
+                    _bt = (st.session_state.get("beat_reports") or {}).get(ep_write)
+                    if _bt:
+                        _miss = [k for k in ("키득", "공감", "뭉클") if not _bt.get(k)]
+                        _lab = (f"🎭 세 장면 — {', '.join(_miss)} 없음" if _miss else "🎭 세 장면 — 키득·공감·뭉클 모두 있음")
+                        with st.expander(_lab + f" (EP{ep_write})", expanded=bool(_miss)):
+                            st.caption("독자가 웃고(키득), 자기 일처럼 느끼고(공감), 마음이 움직이는(뭉클) 장면입니다. "
+                                       "빈 칸은 원고에서 약하거나 없는 쪽입니다." + (" 앞 4화는 셋 다 있어야 합니다." if ep_write <= 4 else ""))
+                            for _k in ("키득", "공감", "뭉클"):
+                                st.markdown(f"- **{_k}**: {_bt.get(_k) or '— 없음'}")
 
                     # ── v3.10.0 회차 간 반복 — 앞 회차들에 이미 나온 습관 동작이 이번 회차에도 (무비용) ──
                     _sr = [r for r in detect_series_repeats(st.session_state.episodes_19, ep_write,
