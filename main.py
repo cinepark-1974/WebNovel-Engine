@@ -1717,6 +1717,15 @@ def render_arc_blocks(blocks, arc_label="Core Arc"):
 # ══════════════════════════════════════════════
 # v3.9.0 "지금 할 일" — 다음 단계 한 줄 안내 (처음 쓰는 사람용)
 # ══════════════════════════════════════════════
+def _ro(n):
+    """숫자 뒤 조사 '로/으로' (v3.9.1: '6로' → '6으로')."""
+    last = str(n)[-1:]
+    # 0영 3삼 6육 + 10·100… (십·백) 은 받침 있음(ㄹ 제외) → 으로
+    if str(n).endswith(("10", "00")) or last in ("0", "3", "6"):
+        return "으로"
+    return "로"
+
+
 def next_step_hint():
     ss = st.session_state
     cc = ss.get("concept_card") or {}
@@ -1744,7 +1753,7 @@ def next_step_hint():
     if nxt not in (ss.get("episode_plots") or {}):
         return (f"**STEP 2 → 2-4 회차 플롯**에서 **EP{nxt} 플롯 설계**를 누르세요 "
                 f"(개별 회차 생성 · 또는 전체 일괄 생성)." + backup)
-    return f"**STEP 3 WRITING → 3-1 원고 집필**에서 회차를 **{nxt}**로 두고 **✍️ EP{nxt} 집필 시작**을 누르세요." + backup
+    return f"**STEP 3 WRITING → 3-1 원고 집필**에서 회차를 **{nxt}**{_ro(nxt)} 두고 **✍️ EP{nxt} 집필 시작**을 누르세요." + backup
 
 
 _next_slot = st.container()  # 내용은 실행 끝에서 채움 (방금 끝난 단계를 반영)
