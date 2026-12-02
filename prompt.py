@@ -1,5 +1,5 @@
 """
-👖 BLUE JEANS WEB NOVEL ENGINE v3.8.3 — prompt.py
+👖 BLUE JEANS WEB NOVEL ENGINE v3.9.0 — prompt.py
 3단계 파이프라인 (CONCEPT → BUILD-UP → WRITING) + EXTENSION
 Core Arc 완결형 설계 + 인기 대응 확장 모드
 v2.6.4: Context-Aware Description (첫 등장 풀 / 재등장 압축 / 씬 타입 차등)
@@ -55,10 +55,13 @@ v3.8.1: 버전 번호만 갱신 (main.py 스피너·물결표 수정)
 v3.8.2: 서술 인칭 고정 — detect_narration_person / get_narration_block,
         build_episode_write_prompt(prev_narration_person=) · series_format.narration
 v3.8.3: 버전 번호만 갱신 (main.py 바이블 구조 정규화)
+v3.9.0: build_episode_summary_prompt(fact_ledger=) → [요약][새 확정 사실][충돌] · parse_summary_output ·
+        format_fact_ledger · build_episode_trim_prompt · 집필/플롯 프롬프트에 사실 대장 주입 ·
+        분량 지시 정정('씬당 1,200~1,700자 × 3~4씬 = 최대 6,500자'가 상한 5,500자와 충돌)
 © 2026 BLUE JEANS PICTURES
 """
 
-ENGINE_VERSION = "v3.8.3"
+ENGINE_VERSION = "v3.9.0"
 ENGINE_BUILD_DATE = "2026-12-02"
 
 # v3.6.0: 프롬프트 캐싱 분리 표식.
@@ -1159,7 +1162,7 @@ MISE_EN_SCENE_CHECKLIST = """
    → 항목 3·5는 압축 가능. 700~1,200자.
    → 외모 묘사·내면 독백 최소화. 행동·대사 중심.
 
-★ 회차 3~4씬 합산 = 4,500~6,500자. 씬 타입에 따라 자동 분배.
+★ 회차 3~4씬 합산은 [집필 지시]의 최소~최대 분량 안에서. 씬 타입에 따라 분배 (v3.9.0).
 ★ 일상 씬을 1,500자로 늘리지 말 것 — 독자 피로 유발.
 ★ 첫 등장/관능 씬을 800자로 압축하지 말 것 — 임팩트 손실.
 """.strip()
@@ -3908,7 +3911,7 @@ def build_supporting_character_bible_prompt(concept_card_json, main_bible_json, 
 def build_episode_plot_prompt(arc_block, plant_map, ep_number,
                               prev_summary, producer_note="",
                               concept_dict=None, total_eps=50,
-                              intimacy_schedule=None):
+                              intimacy_schedule=None, fact_ledger=""):
     """회차 플롯 설계 + 제목 생성. v2.4: 캐릭터 플래그 + 페이싱 + 씬 수 강제 + 관능 지시."""
     # v2.4 신규 블록
     character_flags = get_character_flags_block(concept_dict or {})
@@ -3941,6 +3944,8 @@ def build_episode_plot_prompt(arc_block, plant_map, ep_number,
 [이번 작업] EP{ep_number} 회차 플롯 설계 (전체 {total_eps}화 중)
 
 {secret_stage_block}
+
+{("[확정 사실 대장 — 앞 회차 원고에서 정해진 사실. 플롯이 어기지 않는다 · v3.9.0]" + chr(10) + fact_ledger) if fact_ledger else ""}
 
 [아크 블록]
 {arc_block}
@@ -4428,7 +4433,9 @@ def build_episode_write_prompt(episode_plot, characters, style_dna,
                                # v3.6.1 — 직전 회차 AI 문체 검출 결과 (추가 호출 없음)
                                prev_ai_feedback="",
                                # v3.8.2 — 직전 회차 서술 인칭 (자동 감지값)
-                               prev_narration_person=None):
+                               prev_narration_person=None,
+                               # v3.9.0 — 앞 회차 원고에서 확정된 사실 (요약 호출이 자동 축적)
+                               fact_ledger=""):
     """회차 원고 집필.
     
     v2.6.4: 컨텍스트 인식 묘사 (첫 등장 풀/재등장 압축/씬 타입 차등)
@@ -4453,6 +4460,9 @@ def build_episode_write_prompt(episode_plot, characters, style_dna,
     series_block = get_series_format_block(concept_dict)
     secret_stage_block = get_secret_stage_block(concept_dict, ep_number)
     narration_block = get_narration_block(concept_dict, prev_narration_person)
+    ledger_block = (
+        "[★ 확정 사실 대장 — 앞 회차 원고에서 정해진 사실. 어기지 않는다 · v3.9.0]\n" + fact_ledger
+    ) if fact_ledger and fact_ledger.strip() else ""
     # v2.5 신규
     tone_block = get_narrative_tone_block(narrative_tone) if narrative_tone else ""
     # v2.6 신규 — 직업 블록
@@ -4579,6 +4589,8 @@ def build_episode_write_prompt(episode_plot, characters, style_dna,
 
 {narration_block}
 
+{ledger_block}
+
 [떡밥 맵 — 이번 회차]
 {plant_map_relevant}
 
@@ -4591,9 +4603,9 @@ def build_episode_write_prompt(episode_plot, characters, style_dna,
 [집필 지시]
 ★★★ 분량 절대 규칙 ★★★
 - 본문 분량: 최소 {min_len}자 이상, 목표 {target_len}자, 최대 {max_len}자 (★공백 포함, 회차 제목 제외★)
-- {min_len}자 미만은 "분량 미달"로 실패 처리됨. 절대 짧게 끝내지 말 것.
-- 한 씬당 평균 1,200~1,700자 × 3~4씬 = 4,500~6,500자
-- 짧게 요약하지 말고 장면을 충실히 전개할 것
+- {min_len}자 미만은 "분량 미달", {max_len}자 초과는 "분량 초과"로 둘 다 실패 처리됨 (v3.9.0)
+- 씬 3~4개, 씬당 {target_len // 4:,}~{target_len // 3:,}자. 전체가 {max_len:,}자를 넘지 않게 마지막 씬(훅)에서 끊는다
+- 짧게 요약하지 말고 장면을 충실히 전개하되, 플롯에 없는 장면을 덧붙여 늘리지 않는다
 - 분량은 대사를 한 번 더 주고받게 하고, 인물이 한 번 더 선택하게 해서 채울 것 (v3.6.1)
 - 대사 사이에 몸짓을 끼워 넣는 것은 그 몸짓이 새 정보를 줄 때만 (A23)
 
@@ -4725,17 +4737,83 @@ def build_quality_check_prompt(episode_text, episode_number, characters,
 }}""".strip()
 
 
-def build_episode_summary_prompt(episode_text, episode_number):
-    """완료 회차 요약 (토큰 관리용)."""
-    return f"""다음 EP{episode_number} 원고를 200자 이내 요약.
-포함: 핵심 사건, 인물 관계 변화, 공개된 정보, 클리프행어.
+def build_episode_summary_prompt(episode_text, episode_number, fact_ledger=""):
+    """완료 회차 요약 + 확정 사실 대장 + 설정 충돌 검사 (v3.9.0 — 추가 호출 없이 같은 요약 호출에서).
 
-[원고]
+    출력은 [요약] [새 확정 사실] [충돌] 세 구획. parse_summary_output()으로 나눈다.
+    """
+    ledger = fact_ledger.strip() if fact_ledger else "(아직 없음 — 첫 회차)"
+    return f"""다음 EP{episode_number} 원고를 읽고 세 가지를 쓰세요.
+
+[기존 확정 사실 대장 — 앞 회차까지 원고에서 정해진 사실]
+{ledger}
+
+[EP{episode_number} 원고]
 {episode_text}
 
-[출력]
-200자 이내 요약 텍스트만.
+[출력 형식 — 이 세 구획만, 제목 그대로]
+[요약]
+200자 이내. 핵심 사건, 인물 관계 변화, 공개된 정보, 클리프행어.
+
+[새 확정 사실]
+- 이번 회차 원고에서 새로 정해져 이후 회차가 지켜야 할 사실만, 최대 8줄
+- 구체적으로: 숫자(점수·인원·나이·날짜), 누가 무엇을 아는지/모르는지, 관계, 직책, 소품, 규칙, 장소
+- 한 줄에 사실 하나. 해석·감정·예측은 쓰지 않는다
+- 없으면 "- 없음"
+
+[충돌]
+- 이번 원고 안에서 서로 맞지 않는 사실, 또는 기존 대장과 맞지 않는 사실만
+- 형식: - "원고 인용(짧게)" ↔ "맞지 않는 쪽(원고 인용 또는 대장 항목)" : 무엇이 충돌하는지 한 줄
+- 사소한 문체 문제·취향 문제는 쓰지 않는다. 사실이 서로 맞지 않을 때만
+- 없으면 "- 없음"
 """.strip()
+
+
+def parse_summary_output(raw):
+    """build_episode_summary_prompt 응답 → (요약, 새 사실 리스트, 충돌 리스트).
+
+    구획 표시가 없으면(구형 응답) 전체를 요약으로 본다.
+    """
+    import re as _re
+    if not raw:
+        return "", [], []
+    text = raw.strip()
+    if "[요약]" not in text:
+        return text, [], []
+    parts = _re.split(r"^\s*\[(요약|새 확정 사실|충돌)\]\s*$", text, flags=_re.M)
+    sec = {}
+    for i in range(1, len(parts) - 1, 2):
+        sec[parts[i]] = parts[i + 1].strip()
+
+    def _items(block):
+        out = []
+        for ln in (block or "").split("\n"):
+            ln = ln.strip()
+            if not ln.startswith(("-", "•", "·")):
+                continue
+            ln = ln.lstrip("-•· ").strip()
+            if ln and ln not in ("없음", "(없음)", "없음."):
+                out.append(ln)
+        return out
+
+    summary = sec.get("요약", "").strip() or text[:300]
+    return summary, _items(sec.get("새 확정 사실"))[:8], _items(sec.get("충돌"))[:10]
+
+
+def format_fact_ledger(ledger, upto_ep=None, limit=60):
+    """세션의 fact_ledger([{ep, fact}]) → 프롬프트용 텍스트. upto_ep 미만 회차만."""
+    rows = []
+    for item in ledger or []:
+        try:
+            ep = int(item.get("ep", 0))
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if upto_ep is not None and ep >= upto_ep:
+            continue
+        fact = str(item.get("fact", "")).strip()
+        if fact:
+            rows.append(f"- (EP{ep}) {fact}")
+    return "\n".join(rows[-limit:])
 
 
 # =================================================================
@@ -5039,4 +5117,36 @@ def build_ai_tell_fix_prompt(items, style_dna="", style_strength="중"):
 
 [출력 — JSON만]
 {{"fixes": [{{"key": 번호(정수), "new": "대안 한 줄 또는 빈 문자열", "why": "10자 이내 이유"}}]}}
+""".strip()
+
+
+# =================================================================
+# [v3.9.0] 분량 초과 — 줄이기 제안 (작가가 체크한 문단만 적용)
+# =================================================================
+def build_episode_trim_prompt(paragraphs, excess, max_len, style_dna="", style_strength="중"):
+    """paragraphs: main.split_paragraphs() 결과. 문단별 축약안 또는 삭제안을 JSON으로 받는다."""
+    numbered, body_ids = [], []
+    for p in paragraphs:
+        if p.get("body"):
+            body_ids.append(p["idx"])
+            numbered.append(f"[{p['idx']}] {p['text'].strip()}")
+    last_id = body_ids[-1] if body_ids else 0
+    return f"""[TASK] 웹소설 회차 분량 줄이기 제안
+
+원고가 상한 {max_len:,}자를 약 {excess:,}자 넘었습니다. 줄일 문단을 골라 축약안을 내세요.
+
+{_style_block(style_dna, style_strength)}
+
+[줄이는 원칙]
+★ 총 {excess:,}자 이상 줄어들게 6~12개 문단을 고른다.
+★ 우선순위: ① 같은 정보를 반복하는 지문 ② 장면에 새 정보를 주지 않는 묘사 ③ 길게 늘어진 설명
+★ 사건·단서·떡밥·대사의 핵심 정보는 지우지 않는다. 개그의 펀치라인과 마지막 문단 [{last_id}](클리프행어)은 건드리지 않는다.
+★ 축약안은 원문의 문체 그대로, 원문보다 확실히 짧게. 지워도 되는 문단은 "new": "" 로.
+★ 새 문장·새 정보를 만들지 않는다.
+
+[현재 원고 — 문단 번호]
+{chr(10).join(numbered)}
+
+[출력 — JSON만]
+{{"cuts": [{{"idx": 문단번호(정수), "new": "축약안 또는 빈 문자열", "why": "10자 이내"}}]}}
 """.strip()

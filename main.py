@@ -1,5 +1,5 @@
 """
-👖 BLUE JEANS WEB NOVEL ENGINE v3.8.3 — main.py
+👖 BLUE JEANS WEB NOVEL ENGINE v3.9.0 — main.py
 3단계 파이프라인 (CONCEPT → BUILD-UP → WRITING) + EXTENSION
 Core Arc 완결형 설계 + 인기 대응 확장 모드
 v3.0: Phase A 데이터 모듈 통합 (motifs/character/market/strategy)
@@ -69,6 +69,12 @@ v3.8.2: 서술 인칭 고정(시리즈 포맷 '서술 인칭' 칸 + 직전 회�
         15금 작품 다운로드 영역의 '19금' 라벨 정정
 v3.8.3: 캐릭터 바이블 구조 정규화(normalize_character_bible) — JSON 복구가 villain을
         love_interests 안에 넣던 사고 대응 (저장·복원·집필 시점 모두 적용) · 스냅샷 버전 표기 정정
+v3.9.0: [남은 문제 일괄 수정]
+        · 설정 충돌 검사: 요약 호출 하나로 요약 + 확정 사실 대장(fact_ledger) + 충돌 검사
+          → 대장을 다음 회차 플롯·본문 프롬프트에 주입, 충돌은 원고 영역에 표시 (추가 호출 없음)
+        · 분량 초과: 줄이기 제안(문단별 축약·삭제안, 작가가 체크한 것만 적용 · 되돌리기)
+        · "👉 지금 할 일" 한 줄 안내 (실행 끝에서 갱신)
+        · 집필 완료 메시지에 원고 위치 안내, 주연 바이블 실패 시 재시도 안내
 © 2026 BLUE JEANS PICTURES
 """
 
@@ -104,6 +110,7 @@ from prompt import (
     # v3.7.0 — 시리즈 포맷 · 미성년 보호 · 비밀 누설 검사
     is_minor_cast, format_device_keywords, detect_secret_leaks,
     detect_narration_person,  # v3.8.2
+    parse_summary_output, format_fact_ledger, build_episode_trim_prompt,  # v3.9.0
     # v3.0 Phase D — 기획서 자동 변환
     build_brief_to_seed_prompt, build_brief_episode_extraction_prompt,
 )
@@ -865,6 +872,9 @@ defaults = {
     "brief_act_structure": [],           # ACT 구조 정보
     # v3.6.0 — 비용 관리
     "api_usage_log": [],                 # 호출별 토큰·금액 기록
+    # v3.9.0 — 확정 사실 대장 · 회차별 설정 충돌
+    "fact_ledger": [],                   # [{ep, fact}]
+    "continuity_reports": {},            # {ep: [충돌 설명]}
     "effort_episode": "low",             # 본문 집필(Opus) 추론 강도 (v3.8.0: low 기본)
     "effort_other": "low",               # 그 밖의 호출(Sonnet) 추론 강도
 }
@@ -973,6 +983,8 @@ PROJECT_KEYS = [
     "producer_note", "style_dna", "style_strength", "brief_text",
     "intimacy_schedule",
     "api_usage_log",  # v3.6.0 — 작품별 누적 비용
+    "fact_ledger",          # v3.9.0
+    "continuity_reports",   # v3.9.0
 ]
 
 
@@ -1002,7 +1014,7 @@ def restore_project_snapshot(snap):
             continue
         val = snap[k]
         # episodes_*, episode_plots는 키를 다시 int로
-        if k in ("episode_plots", "episodes_19", "episodes_15", "episode_summaries"):
+        if k in ("episode_plots", "episodes_19", "episodes_15", "episode_summaries", "continuity_reports"):
             if isinstance(val, dict):
                 try:
                     val = {int(kk): vv for kk, vv in val.items()}
@@ -1629,6 +1641,41 @@ def render_arc_blocks(blocks, arc_label="Core Arc"):
                 unsafe_allow_html=True,
             )
         st.markdown("")
+
+# ══════════════════════════════════════════════
+# v3.9.0 "지금 할 일" — 다음 단계 한 줄 안내 (처음 쓰는 사람용)
+# ══════════════════════════════════════════════
+def next_step_hint():
+    ss = st.session_state
+    cc = ss.get("concept_card") or {}
+    if not cc.get("title"):
+        return "STEP 1 CONCEPT에서 기획서 업로드 · 아이디어 생성 · 직접 입력 · IdeaSeed JSON 중 하나로 컨셉 카드를 만드세요. (작업하던 JSON이 있으면 위 💾 프로젝트 저장 / 불러오기)"
+    if not cc.get("serial_config"):
+        return "STEP 1 맨 아래 **연재 설정 SERIAL CONFIG**에서 플랫폼·회차·수위를 확인하고 **✅ 연재 설정 저장**을 누르세요."
+    if not ss.get("core_arc"):
+        return "**STEP 2 BUILD-UP → 2-1 Core Arc**에서 **🚀 Core Arc 생성**을 누르세요. (2~4분)"
+    if not ss.get("plant_map_core"):
+        return "**STEP 2 → 2-2 떡밥 맵**에서 **🌱 Core Arc 떡밥 맵 생성**을 누르세요."
+    cb = ss.get("character_bible") or {}
+    if not cb.get("protagonist"):
+        return "**STEP 2 → 2-3 캐릭터 바이블**에서 **👑 1단계: 주연 바이블 생성**을 누르세요."
+    if not cb.get("supporting"):
+        return "**STEP 2 → 2-3 캐릭터 바이블**에서 **🎭 2단계: 조연 바이블 생성**을 누르세요."
+    eps = ss.get("episodes_19") or {}
+    core = int((cc.get("serial_config") or {}).get("core_eps") or 50)
+    nxt = (max(eps) + 1) if eps else 1
+    backup = ""
+    if eps and len(eps) % 5 == 0:
+        backup = " · 5회차마다 위 💾 **프로젝트 JSON 다운로드**로 백업하세요."
+    if nxt > core:
+        return f"Core Arc {core}화 집필 완료. **STEP 3 → 3-5 내보내기**로 통합본·종합 검증 보고서를 받으세요." + backup
+    if nxt not in (ss.get("episode_plots") or {}):
+        return (f"**STEP 2 → 2-4 회차 플롯**에서 **EP{nxt} 플롯 설계**를 누르세요 "
+                f"(개별 회차 생성 · 또는 전체 일괄 생성)." + backup)
+    return f"**STEP 3 WRITING → 3-1 원고 집필**에서 회차를 **{nxt}**로 두고 **✍️ EP{nxt} 집필 시작**을 누르세요." + backup
+
+
+_next_slot = st.container()  # 내용은 실행 끝에서 채움 (방금 끝난 단계를 반영)
 
 # ══════════════════════════════════════════════
 # 메인 탭 3개
@@ -2799,6 +2846,8 @@ with main_tabs[1]:
                         st.success(f"✅ 주연 {n_main}명 바이블 완성 — 검토 후 조연 생성하세요")
                     else:
                         st.error("주연 바이블 생성 실패.")
+                        st.info("💡 모델 응답이 매번 달라 대부분 한 번 더 누르면 성공합니다. "
+                                "같은 버튼을 다시 눌러 보세요. 두 번 연속 실패하면 아래 디버깅 원문을 확인하세요.")
                         with st.expander("🔍 디버깅 — LLM 응답 원본"):
                             st.code(raw if raw else "응답 없음", language="json")  # v3.8.0: 전체 표시
             
@@ -3086,6 +3135,7 @@ with main_tabs[1]:
                                         concept_dict=concept,
                                         total_eps=total_plot_eps,
                                         intimacy_schedule=concept.get("intimacy_schedule") or st.session_state.get("intimacy_schedule"),
+                                        fact_ledger=format_fact_ledger(st.session_state.get("fact_ledger"), upto_ep=ep_num),  # v3.9.0
                                     ),
                                     MAX_TOKENS_EPISODE_PLOT,
                                 )
@@ -3258,6 +3308,7 @@ with main_tabs[1]:
                                     concept_dict=concept,
                                     total_eps=total_plot_eps,
                                     intimacy_schedule=concept.get("intimacy_schedule") or st.session_state.get("intimacy_schedule"),
+                                    fact_ledger=format_fact_ledger(st.session_state.get("fact_ledger"), upto_ep=ep_select),  # v3.9.0
                                 ),
                                 MAX_TOKENS_EPISODE_PLOT,
                             )
@@ -3580,6 +3631,10 @@ with main_tabs[2]:
                                 prev_narration_person=detect_narration_person(
                                     st.session_state.episodes_19.get(ep_write - 1, "")
                                 ),
+                                # v3.9.0: 앞 회차 확정 사실 대장
+                                fact_ledger=format_fact_ledger(
+                                    st.session_state.get("fact_ledger"), upto_ep=ep_write
+                                ),
                             ),
                             MAX_TOKENS_EPISODE,
                             system=build_system_prompt(
@@ -3602,12 +3657,24 @@ with main_tabs[2]:
                         )
 
                         st.session_state.episodes_19[ep_write] = result
+                        # v3.9.0 — 요약 호출 하나로 요약 + 확정 사실 대장 + 설정 충돌 검사
+                        _ledger = st.session_state.get("fact_ledger") or []
                         summary_raw = call_claude(
-                            build_episode_summary_prompt(result, ep_write),
+                            build_episode_summary_prompt(
+                                result, ep_write,
+                                fact_ledger=format_fact_ledger(_ledger, upto_ep=ep_write),
+                            ),
                             MAX_TOKENS_ANALYSIS,
-                            label=f"EP{ep_write} 요약",
+                            label=f"EP{ep_write} 요약·사실 대장·충돌 검사",
                         )
-                        st.session_state.episode_summaries[ep_write] = summary_raw.strip()
+                        _sum, _facts, _conf = parse_summary_output(summary_raw)
+                        st.session_state.episode_summaries[ep_write] = _sum
+                        # 같은 회차를 다시 쓰면 그 회차의 사실은 새로 교체
+                        st.session_state.fact_ledger = (
+                            [x for x in _ledger if int(x.get("ep", 0) or 0) != ep_write]
+                            + [{"ep": ep_write, "fact": f} for f in _facts]
+                        )
+                        st.session_state.setdefault("continuity_reports", {})[ep_write] = _conf
                         
                         # ★ v3.0+ 회차마다 즉시 백업 다운로드 버튼 노출
                         # 회차 집필이 가장 큰 작업이므로 매 회차 백업 권장
@@ -3721,7 +3788,7 @@ with main_tabs[2]:
                                 f"⚠️ EP{ep_write} 분량 초과: {result_len:,}자 "
                                 f"(최대 {platform_spec['max']:,}자)"
                             )
-                            st.success(f"✅ EP{ep_write} 집필 완료 ({result_len:,}자)")
+                            st.success(f"✅ EP{ep_write} 집필 완료 ({result_len:,}자) — 원고는 이 화면 맨 아래 '원고' 칸에 있습니다.")
                         else:
                             st.success(
                                 f"✅ EP{ep_write} 집필 완료 — "
@@ -3796,6 +3863,96 @@ with main_tabs[2]:
                                 f"{len(_cur):,} → {len(_cleaned):,}자"
                             )
                             st.rerun()
+                    # ── v3.9.0 설정 충돌 검사 결과 (요약 호출에서 함께 나옴 · 추가 비용 없음) ──
+                    _conf_list = (st.session_state.get("continuity_reports") or {}).get(ep_write)
+                    if _conf_list:
+                        with st.expander(f"🧩 설정 충돌 {len(_conf_list)}건 — EP{ep_write} (사실이 서로 맞지 않는 곳)",
+                                         expanded=True):
+                            st.caption("원고 안, 또는 앞 회차에서 확정된 사실과 맞지 않는 곳입니다. "
+                                       "원고는 바뀌지 않았습니다. 아래 원고 칸에서 직접 고치세요.")
+                            for _c in _conf_list:
+                                st.markdown(f"- {_c}")
+                    elif _conf_list is not None:
+                        st.caption(f"🧩 EP{ep_write} 설정 충돌 없음 (확정 사실 대장 {len(st.session_state.get('fact_ledger') or [])}건과 대조)")
+
+                    # ── v3.9.0 분량 초과 — 줄이기 제안 (작가가 체크한 문단만 적용) ──
+                    if _cur_len > _spec["max"]:
+                        _excess = _cur_len - _spec["max"]
+                        _trim_store = st.session_state.setdefault("trim_suggestions", {})
+                        _tg = _trim_store.get(ep_write)
+                        if _tg and _tg.get("base") != _cur:
+                            _trim_store.pop(ep_write, None)
+                            _tg = None
+                        st.warning(f"⚠️ EP{ep_write} 분량 초과: {_cur_len:,}자 (최대 {_spec['max']:,}자 · {_excess:,}자 초과)")
+                        if not _tg:
+                            if st.button(f"✂️ EP{ep_write} 줄이기 제안 받기 — 약 {_excess:,}자 (Sonnet · API 1회)",
+                                         key=f"trim_req_{ep_write}"):
+                                _paras_t = split_paragraphs(_cur)
+                                with st.spinner("줄이기 제안 받는 중..."):
+                                    _raw_t = call_claude(
+                                        build_episode_trim_prompt(
+                                            _paras_t, _excess, _spec["max"],
+                                            style_dna=st.session_state.style_dna,
+                                        ),
+                                        max_tokens=max(3000, int(_excess * 1.5)),
+                                        label=f"EP{ep_write} 줄이기 제안",
+                                    )
+                                _jt = safe_json(_raw_t) if _raw_t else None
+                                _cuts = (_jt or {}).get("cuts", []) if isinstance(_jt, dict) else (_jt or [])
+                                _by_idx = {p["idx"]: p for p in _paras_t if p.get("body")}
+                                _last = max(_by_idx) if _by_idx else -1
+                                _rows_t = []
+                                for c in _cuts:
+                                    try:
+                                        i = int(c.get("idx"))
+                                    except (TypeError, ValueError, AttributeError):
+                                        continue
+                                    if i in _by_idx and i != _last:
+                                        _new = str(c.get("new") or "").strip()
+                                        if len(_new) < len(_by_idx[i]["text"].strip()):
+                                            _rows_t.append({"idx": i, "orig": _by_idx[i]["text"].strip(),
+                                                            "new": _new, "why": str(c.get("why") or "")})
+                                if _rows_t:
+                                    _trim_store[ep_write] = {"base": _cur, "rows": _rows_t}
+                                    st.rerun()
+                                else:
+                                    st.error("❌ 줄이기 제안을 받지 못했습니다. 원고는 바뀌지 않았습니다.")
+                        else:
+                            st.markdown("**줄이기 제안 — 적용할 문단만 체크하세요**")
+                            _sel_t, _saved = [], 0
+                            for i, r in enumerate(_tg["rows"]):
+                                _gain = len(r["orig"]) - len(r["new"])
+                                _lbl = f"[{r['idx']}] {r['orig'][:60]}{'…' if len(r['orig']) > 60 else ''}  →  " + (
+                                    r["new"][:60] + ("…" if len(r["new"]) > 60 else "") if r["new"] else "(문단 삭제)"
+                                ) + f"   · -{_gain}자"
+                                if st.checkbox(_lbl, key=f"trim_{ep_write}_{i}"):
+                                    _sel_t.append(r)
+                                    _saved += _gain
+                            st.caption(f"선택한 문단으로 {_saved:,}자 줄어듭니다 (필요 {_excess:,}자).")
+                            c_t1, c_t2 = st.columns(2)
+                            with c_t1:
+                                if st.button(f"✅ 체크한 {len(_sel_t)}개 적용", key=f"trim_apply_{ep_write}",
+                                             disabled=not _sel_t):
+                                    _ps = split_paragraphs(_cur)
+                                    _map = {r["idx"]: r["new"] for r in _sel_t}
+                                    _out = []
+                                    for p in _ps:
+                                        if p["idx"] in _map and p["text"].strip() == next(
+                                                r["orig"] for r in _sel_t if r["idx"] == p["idx"]):
+                                            if _map[p["idx"]]:
+                                                _out.append(_map[p["idx"]] + p["sep"])
+                                            # 삭제: 문단과 뒤 구분자 함께 제거
+                                        else:
+                                            _out.append(p["text"] + p["sep"])
+                                    _backups[ep_write] = _cur
+                                    st.session_state.episodes_19[ep_write] = "".join(_out).rstrip() + "\n"
+                                    _trim_store.pop(ep_write, None)
+                                    st.rerun()
+                            with c_t2:
+                                if st.button("🗑️ 제안 버리기", key=f"trim_discard_{ep_write}"):
+                                    _trim_store.pop(ep_write, None)
+                                    st.rerun()
+
                     # ── v3.7.0 비밀 누설 검사 — 폭로 회차 전 누설 금지 표현 (무비용) ──
                     _leaks = detect_secret_leaks(concept, _cur, ep_write)
                     if _leaks:
@@ -4973,6 +5130,9 @@ with main_tabs[2]:
 
 with _usage_slot:
     _render_usage_panel()
+
+with _next_slot:
+    st.info("👉 **지금 할 일** — " + next_step_hint())
 
 # v3.8.0 — 매 실행 끝에 자동 저장 (복구 대기 중에는 덮어쓰지 않음)
 if st.session_state.get("_autosave_checked"):
