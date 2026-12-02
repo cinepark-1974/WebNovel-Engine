@@ -1,5 +1,5 @@
 """
-👖 BLUE JEANS WEB NOVEL ENGINE v3.12.0 — prompt.py
+👖 BLUE JEANS WEB NOVEL ENGINE v3.13.0 — prompt.py
 3단계 파이프라인 (CONCEPT → BUILD-UP → WRITING) + EXTENSION
 Core Arc 완결형 설계 + 인기 대응 확장 모드
 v2.6.4: Context-Aware Description (첫 등장 풀 / 재등장 압축 / 씬 타입 차등)
@@ -92,10 +92,11 @@ v3.12.0: [이중 검수 — 작가가 매 회차를 읽지 않아도 걸러지�
         · judge_review — 합격 판정은 모델이 아니라 점수 기준으로 (앞 4화: 키득·공감·뭉클·속도·
           클리프행어 6점 이상 / 그 밖: 속도·클리프행어 6점 이상, 어느 항목도 3점 이하 금지)
         · build_review_notes_block · build_episode_write_prompt(review_notes=)
+v3.13.0: 이중 검수 프롬프트 압축 — 근거 15자 · 고칠 장면은 6점 미만일 때만 최대 3줄 (Fable 출력비 절감)
 © 2026 BLUE JEANS PICTURES
 """
 
-ENGINE_VERSION = "v3.12.0"
+ENGINE_VERSION = "v3.13.0"
 ENGINE_BUILD_DATE = "2026-12-02"
 
 # v3.6.0: 프롬프트 캐싱 분리 표식.
@@ -5058,29 +5059,24 @@ def build_episode_review_prompt(episode_text, episode_number, concept=None, plot
             plot_txt = _json.dumps(plot, ensure_ascii=False)[:2500]
         except Exception:
             plot_txt = str(plot)[:2500]
-    return f"""당신은 '{persona}' 독자를 대신해 웹소설 원고를 검수한다. 이 원고를 쓴 사람이 아니다. 칭찬보다 이탈 위험을 찾는다.
-작품: {c.get('title', '')} ({c.get('genre', '')}) · EP{episode_number}{' — 앞 4화: 독자가 남을지 떠날지 정하는 회차' if front else ''}
+    return f"""'{persona}' 독자 입장에서 아래 원고를 채점한다. 쓴 사람이 아니다. 이탈 위험을 찾는다.
+{c.get('title', '')} EP{episode_number}{' (앞 4화)' if front else ''}
 
-[이번 회차 플롯]
+[플롯]
 {plot_txt or '(없음)'}
 
-[EP{episode_number} 원고]
+[원고]
 {episode_text}
 
-[채점 — 각 0~10점. 원고에 실제로 있는 장면만 근거로]
-- 키득: 소리 내 웃게 되는 장면이 있는가
-- 공감: 독자가 '나도 겪어 봤다' 할 순간이 있는가
-- 뭉클: 인물의 진심이 새어 나오는 장면이 있는가 (설명 말고 행동·대사로)
-- 로맨스: {'이번 회차에 로맨스가 한 걸음 진전했는가 (설렘 장면)' if romance else '관계가 한 칸 바뀌었는가'}
-- 속도: 첫 장면이 바로 사건으로 들어가는가, 같은 국면을 되풀이하며 늘어지지 않는가
-- 클리프행어: 다음 화를 바로 누르게 만드는가 (앞 회차들과 같은 모양의 정지 컷이면 감점)
+[항목 0~10 — 원고에 실제로 있는 장면만 근거]
+키득(소리 내 웃음) · 공감(나도 겪어 봄) · 뭉클(진심이 새어 나옴) · 로맨스({'설렘 진전' if romance else '관계 변화'}) · 속도(바로 사건, 늘어짐 없음) · 클리프행어(다음 화를 누르게)
 
-[출력 — JSON만]
-{{
-  "scores": {{"키득": 0, "공감": 0, "뭉클": 0, "로맨스": 0, "속도": 0, "클리프행어": 0}},
-  "evidence": {{"키득": "원고 짧은 인용 또는 없음", "공감": "", "뭉클": "", "로맨스": "", "속도": "", "클리프행어": ""}},
-  "fixes": ["점수가 낮은 항목부터, 다시 쓸 때 넣을 장면을 구체적으로 — 누가 어디서 무엇을 하는지 (최대 5개)"]
-}}""".strip()
+[출력 — JSON만, 군말 없이]
+- evidence: 항목마다 원고 인용 15자 이내 (없으면 "")
+- fixes: 6점 미만 항목이 있을 때만, 다시 쓸 때 넣을 장면 한 줄씩 최대 3개 (누가·어디서·무엇을). 모두 6점 이상이면 []
+{{"scores": {{"키득": 0, "공감": 0, "뭉클": 0, "로맨스": 0, "속도": 0, "클리프행어": 0}},
+ "evidence": {{"키득": "", "공감": "", "뭉클": "", "로맨스": "", "속도": "", "클리프행어": ""}},
+ "fixes": []}}""".strip()
 
 
 def judge_review(review, episode_number):

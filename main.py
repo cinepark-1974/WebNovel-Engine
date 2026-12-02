@@ -1,5 +1,5 @@
 """
-👖 BLUE JEANS WEB NOVEL ENGINE v3.12.0 — main.py
+👖 BLUE JEANS WEB NOVEL ENGINE v3.13.0 — main.py
 3단계 파이프라인 (CONCEPT → BUILD-UP → WRITING) + EXTENSION
 Core Arc 완결형 설계 + 인기 대응 확장 모드
 v3.0: Phase A 데이터 모듈 통합 (motifs/character/market/strategy)
@@ -112,6 +112,8 @@ v3.12.0: [이중 검수 · 앞 4화 관문]
           두 초고 중 점수 높은 쪽 채택 · 다른 하나는 보관(🔄 바꾸기)
         · 🚧 앞 4화 관문 — EP1~4가 검수를 통과해야 EP5 집필 버튼이 열림 (작가 무시 체크 가능)
         · 플롯 단계에서 키득·공감·뭉클 장면이 비면 1회 다시 설계 (싼 단계에서 먼저 거름)
+v3.13.0: 이중 검수를 Fable 5.2(claude-fable-5-2)로 — 쓴 모델(Opus)보다 위 등급이 채점 ·
+        추론 강도 low · 출력 상한 1,200토큰 · 가격표($8/$40) 추가
 © 2026 BLUE JEANS PICTURES
 """
 
@@ -390,7 +392,7 @@ render_header("WEB NOVEL ENGINE", tagline="SERIALIZED WEB NOVEL")
 
 # v3.9.2: Streamlit Cloud는 GitHub 반영 시 main.py만 새로 읽고, 이미 불러온 prompt.py 등은 옛 것을
 #   그대로 쓰는 경우가 있음 (실주행: main은 v3.9.1, 푸터는 v3.9.0). 짝이 안 맞으면 알림.
-MAIN_VERSION = "v3.12.0"
+MAIN_VERSION = "v3.13.0"
 try:
     from prompt import ENGINE_VERSION as _PV
 except ImportError:
@@ -423,7 +425,7 @@ MAX_TOKENS_ANALYSIS = 4000
 THINKING_HEADROOM = 8000
 MAX_TOKENS_CEILING = 64000
 # v3.8.0 — 호출 1회 시간 상한 (초). 넘기면 중단하고 원인·대처를 안내
-CALL_TIME_LIMIT = {"claude-opus-5-5": 720, "claude-sonnet-5-5": 360}
+CALL_TIME_LIMIT = {"claude-opus-5-5": 720, "claude-sonnet-5-5": 360, "claude-fable-5-2": 360}
 EFFORT_LEVELS = ["low", "medium", "high"]
 DEFAULT_EFFORT = {"episode": "low", "other": "low"}  # v3.8.0: 실사용 테스트에서 medium이 EP1 20분+ 지연 → low
 
@@ -432,7 +434,11 @@ DEFAULT_EFFORT = {"episode": "low", "other": "low"}  # v3.8.0: 실사용 테스�
 MODEL_PRICING = {
     "claude-opus-5-5":   {"input": 4.0, "output": 20.0, "cache_write_1h": 8.0, "cache_write_5m": 5.0, "cache_read": 0.20},
     "claude-sonnet-5-5": {"input": 2.0, "output": 10.0, "cache_write_1h": 4.0, "cache_write_5m": 2.5, "cache_read": 0.10},
+    # v3.13.0 — 이중 검수용 (Anthropic 가격표 기준, 2026-11 확인)
+    "claude-fable-5-2":  {"input": 8.0, "output": 40.0, "cache_write_1h": 16.0, "cache_write_5m": 10.0, "cache_read": 0.20},
 }
+REVIEW_MODEL = "claude-fable-5-2"  # v3.13.0 검수는 쓴 모델(Opus)보다 위 등급이 본다
+MAX_TOKENS_REVIEW = 1200  # 점수·짧은 근거만 (불합격일 때만 고칠 장면)
 
 # 프롬프트 안에 이 표식이 있으면, 표식 앞부분(모든 회차 공통 블록)을
 # 1시간 프롬프트 캐시에 올린다. prompt.py의 build_episode_write_prompt 등이 삽입.
@@ -3725,7 +3731,7 @@ with main_tabs[2]:
                 # ── v3.12.0 이중 검수 설정 + 앞 4화 관문 ──
                 _rc1, _rc2 = st.columns([1, 2])
                 with _rc1:
-                    st.checkbox("🧪 이중 검수 (Sonnet 1회)", key="review_on",
+                    st.checkbox("🧪 이중 검수 (Fable 1회 · 회차당 약 $0.08)", key="review_on",
                                 help="원고를 쓴 호출과 다른 호출이 타겟 독자 입장에서 키득·공감·뭉클·로맨스·속도·"
                                      "클리프행어를 0~10점으로 채점합니다. 합격 판정은 점수 기준으로 엔진이 합니다.")
                 with _rc2:
@@ -3890,7 +3896,7 @@ with main_tabs[2]:
                             _raw = call_claude(
                                 build_episode_review_prompt(_txt, ep_write, concept,
                                                             st.session_state.episode_plots.get(ep_write)),
-                                MAX_TOKENS_ANALYSIS, label=f"EP{ep_write} 이중 검수",
+                                MAX_TOKENS_REVIEW, model=REVIEW_MODEL, effort="low", label=f"EP{ep_write} 이중 검수(Fable)",
                             )
                             _rv = safe_json(_raw) if _raw else None
                             _ok, _low = judge_review(_rv, ep_write)
@@ -4307,12 +4313,12 @@ with main_tabs[2]:
                     _rvr = (st.session_state.get("review_reports") or {}).get(ep_write)
                     if not _rvr:
                         # 이중 검수 전에 쓴 회차 — 검수만 따로 (원고는 바뀌지 않음)
-                        if st.button(f"🧪 EP{ep_write} 이중 검수만 받기 (Sonnet · API 1회 · 원고는 바뀌지 않음)",
+                        if st.button(f"🧪 EP{ep_write} 이중 검수만 받기 (Fable · API 1회 · 원고는 바뀌지 않음)",
                                      key=f"review_only_{ep_write}"):
                             _raw_rv = call_claude(
                                 build_episode_review_prompt(_cur, ep_write, concept,
                                                             st.session_state.episode_plots.get(ep_write)),
-                                MAX_TOKENS_ANALYSIS, label=f"EP{ep_write} 이중 검수",
+                                MAX_TOKENS_REVIEW, model=REVIEW_MODEL, effort="low", label=f"EP{ep_write} 이중 검수(Fable)",
                             )
                             _rvx = safe_json(_raw_rv) if _raw_rv else None
                             if _rvx:
