@@ -1,5 +1,5 @@
 """
-👖 BLUE JEANS WEB NOVEL ENGINE v3.8.0 — prompt.py
+👖 BLUE JEANS WEB NOVEL ENGINE v3.8.1 — prompt.py
 3단계 파이프라인 (CONCEPT → BUILD-UP → WRITING) + EXTENSION
 Core Arc 완결형 설계 + 인기 대응 확장 모드
 v2.6.4: Context-Aware Description (첫 등장 풀 / 재등장 압축 / 씬 타입 차등)
@@ -51,10 +51,11 @@ v3.7.0: [코미디 패치]
         · '여주' 전제 룰을 시점 인물에게 적용하는 시점 지시
 v3.7.1: 버전 번호만 갱신 (main.py 푸터 버전 표시 패치)
 v3.8.0: Core Arc 게스트형 배치 규칙(청크당 최소 15화 게스트 사연) · 1청크 국면 문구 '남녀' → '주인공과 상대역'
+v3.8.1: 버전 번호만 갱신 (main.py 스피너·물결표 수정)
 © 2026 BLUE JEANS PICTURES
 """
 
-ENGINE_VERSION = "v3.8.0"
+ENGINE_VERSION = "v3.8.1"
 ENGINE_BUILD_DATE = "2026-12-02"
 
 # v3.6.0: 프롬프트 캐싱 분리 표식.

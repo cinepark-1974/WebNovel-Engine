@@ -1,5 +1,5 @@
 """
-👖 BLUE JEANS WEB NOVEL ENGINE v3.8.0 — main.py
+👖 BLUE JEANS WEB NOVEL ENGINE v3.8.1 — main.py
 3단계 파이프라인 (CONCEPT → BUILD-UP → WRITING) + EXTENSION
 Core Arc 완결형 설계 + 인기 대응 확장 모드
 v3.0: Phase A 데이터 모듈 통합 (motifs/character/market/strategy)
@@ -63,6 +63,8 @@ v3.8.0: [실사용 테스트 반영 — 차인부 EP1까지 직접 실행하며 
           (실사용 테스트에서 긴 호출 중 세션이 초기화되어 STEP 2 결과물 전부 유실된 사례)
         · 호출 시간 상한 (Opus 12분 · Sonnet 6분) — 넘기면 중단·원인 안내, 저장 안 함
         · 본문 집필 추론 강도 기본값 medium → low (EP1 20분+ 지연 사례)
+v3.8.1: 물결표 보호가 실제로 적용되지 않던 문제 수정(__wrapped__ 검사 오류) ·
+        스피너에 경과 시간 표시(show_time) — 추론 단계에서도 시간이 계속 흐름
 © 2026 BLUE JEANS PICTURES
 """
 
@@ -295,18 +297,27 @@ textarea { font-family: var(--body) !important; font-size: 0.9rem !important; }
 
 # v3.8.0 — 상태 메시지의 물결표(~) 취소선 깨짐 방지
 #   "EP26~50 … 1~2분"처럼 ~가 두 번 나오면 마크다운 취소선으로 렌더링되던 문제
-def _tilde_safe(fn):
+def _tilde_safe(fn, is_spinner=False):
     def _w(body=None, *a, **kw):
         if isinstance(body, str):
             body = body.replace("\\~", "~").replace("~", "\\~")
-        return fn(body, *a, **kw)
-    _w.__wrapped__ = fn
+        if is_spinner:
+            # v3.8.1: 경과 시간을 브라우저에서 계속 표시 (모델이 추론 중이라 응답이 없어도 멈추지 않음)
+            kw.setdefault("show_time", True)
+        try:
+            return fn(body, *a, **kw)
+        except TypeError:
+            kw.pop("show_time", None)
+            return fn(body, *a, **kw)
+    _w._bj_tilde = True
     return _w
 
 
+# v3.8.1: Streamlit 함수에는 원래 __wrapped__가 있어 v3.8.0의 중복 방지 검사가
+#         모든 함수를 건너뛰었음 → 전용 표식(_bj_tilde)으로 교체
 for _n in ("spinner", "info", "success", "warning", "error", "caption"):
-    if not hasattr(getattr(st, _n), "__wrapped__"):
-        setattr(st, _n, _tilde_safe(getattr(st, _n)))
+    if not getattr(getattr(st, _n), "_bj_tilde", False):
+        setattr(st, _n, _tilde_safe(getattr(st, _n), is_spinner=(_n == "spinner")))
 
 # v3.6.1 — AI 문체 지문 검출 (무비용)
 try:
