@@ -4276,7 +4276,24 @@ with main_tabs[2]:
                             type="primary",
                             use_container_width=True,
                         )
-                    st.text_area("원고", value=text, height=500, key=f"ep19_{ep_write}")
+                    # v3.9.1: 이전엔 표시 전용(고쳐도 저장 안 됨)이었고, 보완·줄이기·정리 뒤에도
+                    #   옛 원고를 그대로 보여 줬다(입력칸이 첫 값을 기억). → 원고 내용으로 칸을 구분해
+                    #   항상 최신 원고를 보여 주고, 작가가 고친 내용은 저장한다.
+                    import hashlib as _hl
+                    _ta_key = f"ep19_{ep_write}_{_hl.md5(text.encode('utf-8')).hexdigest()[:10]}"
+
+                    def _save_manual_edit(_ep=ep_write, _k=_ta_key, _old=text):
+                        _new = st.session_state.get(_k, _old)
+                        if _new != _old:
+                            st.session_state.setdefault("episode_pre_expand", {})[_ep] = _old
+                            st.session_state.episodes_19[_ep] = _new
+                            st.session_state["_manual_edit_saved"] = _ep
+
+                    if st.session_state.pop("_manual_edit_saved", None) == ep_write:
+                        st.success(f"✏️ EP{ep_write} 직접 고친 원고를 저장했습니다. "
+                                   "(위 '되돌리기'로 고치기 전 원고로 돌아갈 수 있습니다)")
+                    st.caption("✏️ 이 칸에서 직접 고칠 수 있습니다. 칸 밖을 클릭하면 저장됩니다.")
+                    st.text_area("원고", value=text, height=500, key=_ta_key, on_change=_save_manual_edit)
 
         # ── 3-2 15금 변환 ──
         with sub_tabs_3[1]:
