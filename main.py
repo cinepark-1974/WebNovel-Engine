@@ -928,6 +928,43 @@ def _usage_summary(log):
 _usage_slot = st.container()
 
 
+def _render_save_panel():
+    """v3.9.1: 실행 끝에서 그림 — 집필 직후에도 방금 쓴 회차까지 담긴 JSON을 받게."""
+    snapshot = build_project_snapshot()
+    snapshot_json = json.dumps(snapshot, ensure_ascii=False, indent=2)
+
+    title_for_file = st.session_state.concept_card.get("title", "webnovel")
+    st.download_button(
+        "⬇️ 프로젝트 JSON 다운로드",
+        data=snapshot_json.encode("utf-8"),
+        file_name=f"{title_for_file}_project_{datetime.now().strftime('%Y%m%d_%H%M')}.json",
+        mime="application/json",
+        key="proj_save",
+    )
+
+    # 상태 요약
+    status_bits = []
+    if st.session_state.concept_card.get("title"):
+        status_bits.append(f"컨셉: {st.session_state.concept_card.get('title', '')}")
+    if st.session_state.core_arc:
+        n_eps = sum(len(b.get("episodes", [])) for b in st.session_state.core_arc)
+        status_bits.append(f"Core Arc {n_eps}화")
+    if st.session_state.plant_map_core:
+        status_bits.append(f"떡밥 {len(st.session_state.plant_map_core.get('plants', []))}개")
+    if st.session_state.character_bible:
+        status_bits.append("바이블 ✓")
+    if st.session_state.episode_plots:
+        status_bits.append(f"플롯 {len(st.session_state.episode_plots)}개")
+    if st.session_state.episodes_19:
+        status_bits.append(("원고" if is_minor_cast(st.session_state.concept_card) or "19" not in st.session_state.concept_card.get("serial_config", {}).get("rating_mode", "듀얼") else "19금 원고") + f" {len(st.session_state.episodes_19)}회차")
+    if st.session_state.episodes_15:
+        status_bits.append(f"15금 원고 {len(st.session_state.episodes_15)}회차")
+    if status_bits:
+        st.info(" · ".join(status_bits))
+    else:
+        st.caption("아직 저장할 작업 없음")
+
+
 def _render_usage_panel():
     _log = st.session_state.get("api_usage_log") or []
     _tot, _by = _usage_summary(_log)
@@ -1191,39 +1228,7 @@ with st.expander("💾 프로젝트 저장 / 불러오기", expanded=bool(_proj_
     with col_save:
         st.markdown("**💾 현재 작업 저장**")
         st.caption("지금까지의 모든 작업(컨셉 카드·아크·떡밥·바이블·플롯·원고)을 JSON 파일로 백업")
-        snapshot = build_project_snapshot()
-        snapshot_json = json.dumps(snapshot, ensure_ascii=False, indent=2)
-
-        title_for_file = st.session_state.concept_card.get("title", "webnovel")
-        st.download_button(
-            "⬇️ 프로젝트 JSON 다운로드",
-            data=snapshot_json.encode("utf-8"),
-            file_name=f"{title_for_file}_project_{datetime.now().strftime('%Y%m%d_%H%M')}.json",
-            mime="application/json",
-            key="proj_save",
-        )
-
-        # 상태 요약
-        status_bits = []
-        if st.session_state.concept_card.get("title"):
-            status_bits.append(f"컨셉: {st.session_state.concept_card.get('title', '')}")
-        if st.session_state.core_arc:
-            n_eps = sum(len(b.get("episodes", [])) for b in st.session_state.core_arc)
-            status_bits.append(f"Core Arc {n_eps}화")
-        if st.session_state.plant_map_core:
-            status_bits.append(f"떡밥 {len(st.session_state.plant_map_core.get('plants', []))}개")
-        if st.session_state.character_bible:
-            status_bits.append("바이블 ✓")
-        if st.session_state.episode_plots:
-            status_bits.append(f"플롯 {len(st.session_state.episode_plots)}개")
-        if st.session_state.episodes_19:
-            status_bits.append(f"19금 원고 {len(st.session_state.episodes_19)}회차")
-        if st.session_state.episodes_15:
-            status_bits.append(f"15금 원고 {len(st.session_state.episodes_15)}회차")
-        if status_bits:
-            st.info(" · ".join(status_bits))
-        else:
-            st.caption("아직 저장할 작업 없음")
+        _save_slot = st.container()  # v3.9.1: 내용은 실행 끝에서 채움 (_render_save_panel)
 
     with col_load:
         st.markdown("**📂 저장된 프로젝트 불러오기**")
@@ -5247,6 +5252,9 @@ with main_tabs[2]:
 
 with _usage_slot:
     _render_usage_panel()
+
+with _save_slot:
+    _render_save_panel()
 
 with _next_slot:
     st.info("👉 **지금 할 일** — " + next_step_hint())
