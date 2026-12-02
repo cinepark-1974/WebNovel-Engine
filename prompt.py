@@ -1,5 +1,5 @@
 """
-👖 BLUE JEANS WEB NOVEL ENGINE v3.11.0 — prompt.py
+👖 BLUE JEANS WEB NOVEL ENGINE v3.12.0 — prompt.py
 3단계 파이프라인 (CONCEPT → BUILD-UP → WRITING) + EXTENSION
 Core Arc 완결형 설계 + 인기 대응 확장 모드
 v2.6.4: Context-Aware Description (첫 등장 풀 / 재등장 압축 / 씬 타입 차등)
@@ -87,10 +87,15 @@ v3.11.0: [1020 · 앞 4화 · 로맨스 축 — 차인부 EP1~15 점검 후속]
         · Core Arc: 1020 페이싱(5화 안팎 국면 전환) · 게스트 사연 후보(guest_pool) 우선 사용
         · 회차 플롯 JSON에 romance · beats 항목, 요약 호출에 [세 장면] 구획 · parse_beats
         · READER_PERSONAS '1020 여성 (학원·로코)' (수치 통계 없이 집필 지시용)
+v3.12.0: [이중 검수 — 작가가 매 회차를 읽지 않아도 걸러지게]
+        · build_episode_review_prompt — 쓴 호출과 분리된 검수(타겟 독자 입장) 6항목 0~10점 + 고칠 장면
+        · judge_review — 합격 판정은 모델이 아니라 점수 기준으로 (앞 4화: 키득·공감·뭉클·속도·
+          클리프행어 6점 이상 / 그 밖: 속도·클리프행어 6점 이상, 어느 항목도 3점 이하 금지)
+        · build_review_notes_block · build_episode_write_prompt(review_notes=)
 © 2026 BLUE JEANS PICTURES
 """
 
-ENGINE_VERSION = "v3.11.0"
+ENGINE_VERSION = "v3.12.0"
 ENGINE_BUILD_DATE = "2026-12-02"
 
 # v3.6.0: 프롬프트 캐싱 분리 표식.
@@ -4627,7 +4632,9 @@ def build_episode_write_prompt(episode_plot, characters, style_dna,
                                # v3.9.0 — 앞 회차 원고에서 확정된 사실 (요약 호출이 자동 축적)
                                fact_ledger="",
                                # v3.10.0 — 회차 간 반복 동작·엔딩 모양 (ai_tells.build_series_repeat_block)
-                               series_repeat_block=""):
+                               series_repeat_block="",
+                               # v3.12.0 — 이중 검수 불합격 시 다시 쓸 때의 지적
+                               review_notes=""):
     """회차 원고 집필.
     
     v2.6.4: 컨텍스트 인식 묘사 (첫 등장 풀/재등장 압축/씬 타입 차등)
@@ -4783,6 +4790,7 @@ def build_episode_write_prompt(episode_plot, characters, style_dna,
 
 {prev_ai_feedback}
 {series_repeat_block}
+{review_notes}
 
 {secret_stage_block}
 
@@ -5029,6 +5037,87 @@ def parse_summary_output(raw):
         if c and not any(w in c for w in _speculative):
             conflicts.append(c)
     return summary, _items(sec.get("새 확정 사실"))[:8], conflicts[:5]
+
+
+# =================================================================
+# v3.12.0 — 이중 검수 (쓴 모델과 다른 호출이 독자 입장에서 채점 · 작가가 읽지 않아도 걸러지게)
+# =================================================================
+REVIEW_KEYS = ("키득", "공감", "뭉클", "로맨스", "속도", "클리프행어")
+
+
+def build_episode_review_prompt(episode_text, episode_number, concept=None, plot=None):
+    """원고를 쓴 쪽과 분리된 검수 — 타겟 독자 입장에서 6항목 0~10점 + 고칠 장면 지시 (JSON)."""
+    c = concept or {}
+    persona = c.get("target_persona") or "웹소설 독자"
+    front = episode_number <= 4
+    romance = is_romance_work(c)
+    import json as _json
+    plot_txt = ""
+    if plot:
+        try:
+            plot_txt = _json.dumps(plot, ensure_ascii=False)[:2500]
+        except Exception:
+            plot_txt = str(plot)[:2500]
+    return f"""당신은 '{persona}' 독자를 대신해 웹소설 원고를 검수한다. 이 원고를 쓴 사람이 아니다. 칭찬보다 이탈 위험을 찾는다.
+작품: {c.get('title', '')} ({c.get('genre', '')}) · EP{episode_number}{' — 앞 4화: 독자가 남을지 떠날지 정하는 회차' if front else ''}
+
+[이번 회차 플롯]
+{plot_txt or '(없음)'}
+
+[EP{episode_number} 원고]
+{episode_text}
+
+[채점 — 각 0~10점. 원고에 실제로 있는 장면만 근거로]
+- 키득: 소리 내 웃게 되는 장면이 있는가
+- 공감: 독자가 '나도 겪어 봤다' 할 순간이 있는가
+- 뭉클: 인물의 진심이 새어 나오는 장면이 있는가 (설명 말고 행동·대사로)
+- 로맨스: {'이번 회차에 로맨스가 한 걸음 진전했는가 (설렘 장면)' if romance else '관계가 한 칸 바뀌었는가'}
+- 속도: 첫 장면이 바로 사건으로 들어가는가, 같은 국면을 되풀이하며 늘어지지 않는가
+- 클리프행어: 다음 화를 바로 누르게 만드는가 (앞 회차들과 같은 모양의 정지 컷이면 감점)
+
+[출력 — JSON만]
+{{
+  "scores": {{"키득": 0, "공감": 0, "뭉클": 0, "로맨스": 0, "속도": 0, "클리프행어": 0}},
+  "evidence": {{"키득": "원고 짧은 인용 또는 없음", "공감": "", "뭉클": "", "로맨스": "", "속도": "", "클리프행어": ""}},
+  "fixes": ["점수가 낮은 항목부터, 다시 쓸 때 넣을 장면을 구체적으로 — 누가 어디서 무엇을 하는지 (최대 5개)"]
+}}""".strip()
+
+
+def judge_review(review, episode_number):
+    """검수 JSON → (통과 여부, 낮은 항목 목록). 판정은 모델이 아니라 여기서 한다."""
+    if not isinstance(review, dict):
+        return False, ["검수 결과 없음"]
+    sc = review.get("scores") or {}
+    vals = {}
+    for k in REVIEW_KEYS:
+        try:
+            vals[k] = float(sc.get(k, 0))
+        except (TypeError, ValueError):
+            vals[k] = 0.0
+    low = []
+    must = ("키득", "공감", "뭉클", "속도", "클리프행어") if episode_number <= 4 else ("속도", "클리프행어")
+    for k in must:
+        if vals[k] < 6:
+            low.append(k)
+    for k, v in vals.items():
+        if v <= 3 and k not in low:
+            low.append(k)
+    avg = sum(vals.values()) / len(vals)
+    if avg < 6 and not low:
+        low.append("평균")
+    return (not low), low
+
+
+def build_review_notes_block(review, low):
+    """불합격 원고를 다시 쓸 때 넣는 검수 지적 (집필 프롬프트 회차별 블록)."""
+    if not isinstance(review, dict):
+        return ""
+    lines = ["[이중 검수 지적 — 직전 초고가 불합격한 이유 · 이번 원고에서 반드시 고친다 · v3.12.0]"]
+    sc = review.get("scores") or {}
+    lines.append("낮은 항목: " + ", ".join(f"{k} {sc.get(k, '?')}점" for k in low))
+    for f in (review.get("fixes") or [])[:5]:
+        lines.append(f"- {f}")
+    return "\n".join(lines)
 
 
 def parse_secret_violations(raw):

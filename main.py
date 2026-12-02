@@ -1,5 +1,5 @@
 """
-👖 BLUE JEANS WEB NOVEL ENGINE v3.11.0 — main.py
+👖 BLUE JEANS WEB NOVEL ENGINE v3.12.0 — main.py
 3단계 파이프라인 (CONCEPT → BUILD-UP → WRITING) + EXTENSION
 Core Arc 완결형 설계 + 인기 대응 확장 모드
 v3.0: Phase A 데이터 모듈 통합 (motifs/character/market/strategy)
@@ -107,6 +107,11 @@ v3.10.0: [15화 점검 결과 반영]
 v3.11.0: STEP 1 시리즈 포맷에 ⚡ 빠른 전개(1020 모드) · 서브 커플 · 게스트 사연 후보 칸
         · 🎭 세 장면(키득·공감·뭉클) 점검 — 요약 호출에서 함께 (추가 비용 없음), 빈 칸 표시
           (로코·코미디·1020 작품 + 모든 작품의 EP1~4)
+v3.12.0: [이중 검수 · 앞 4화 관문]
+        · 🧪 집필 직후 별도 검수 호출(Sonnet)이 채점 → 불합격이면 지적을 넣어 1회 다시 씀(기본: 앞 4화만),
+          두 초고 중 점수 높은 쪽 채택 · 다른 하나는 보관(🔄 바꾸기)
+        · 🚧 앞 4화 관문 — EP1~4가 검수를 통과해야 EP5 집필 버튼이 열림 (작가 무시 체크 가능)
+        · 플롯 단계에서 키득·공감·뭉클 장면이 비면 1회 다시 설계 (싼 단계에서 먼저 거름)
 © 2026 BLUE JEANS PICTURES
 """
 
@@ -145,6 +150,7 @@ from prompt import (
     parse_summary_output, format_fact_ledger, build_episode_trim_prompt,  # v3.9.0
     parse_secret_violations, build_secret_check_text,  # v3.10.0
     parse_beats, needs_beat_check, is_fast_mode,  # v3.11.0
+    build_episode_review_prompt, judge_review, build_review_notes_block, REVIEW_KEYS,  # v3.12.0
     # v3.0 Phase D — 기획서 자동 변환
     build_brief_to_seed_prompt, build_brief_episode_extraction_prompt,
 )
@@ -384,7 +390,7 @@ render_header("WEB NOVEL ENGINE", tagline="SERIALIZED WEB NOVEL")
 
 # v3.9.2: Streamlit Cloud는 GitHub 반영 시 main.py만 새로 읽고, 이미 불러온 prompt.py 등은 옛 것을
 #   그대로 쓰는 경우가 있음 (실주행: main은 v3.9.1, 푸터는 v3.9.0). 짝이 안 맞으면 알림.
-MAIN_VERSION = "v3.11.0"
+MAIN_VERSION = "v3.12.0"
 try:
     from prompt import ENGINE_VERSION as _PV
 except ImportError:
@@ -928,6 +934,10 @@ defaults = {
     "ledger_backfilled": [],             # v3.9.1 대장 채우기를 마친 회차
     "secret_reports": {},                # v3.10.0 회차별 비밀 단계 위반
     "beat_reports": {},                  # v3.11.0 회차별 키득·공감·뭉클
+    "review_reports": {},                # v3.12.0 이중 검수
+    "episode_drafts": {},                # v3.12.0 채택 안 된 초고
+    "review_on": True,
+    "review_auto": "앞 4화만",
     "continuity_reports": {},            # {ep: [충돌 설명]}
     "effort_episode": "low",             # 본문 집필(Opus) 추론 강도 (v3.8.0: low 기본)
     "effort_other": "low",               # 그 밖의 호출(Sonnet) 추론 강도
@@ -968,6 +978,17 @@ def _usage_summary(log):
 # v3.8.0: 패널은 자리만 먼저 잡고(_usage_slot) 내용은 스크립트 맨 끝에서 그린다.
 #         이전: 패널 제목이 호출 전에 계산되어, 방금 쓴 비용이 다음 클릭 전까지 0으로 보였음
 _usage_slot = st.container()
+
+
+def _plot_beats_missing(plot, ep, concept):
+    """v3.12.0: 플롯 beats(키득·공감·뭉클)가 비었는지 — 로코·1020 작품과 모든 작품의 EP1~4만."""
+    if not isinstance(plot, dict) or not (needs_beat_check(concept) or int(ep) <= 4):
+        return []
+    b = plot.get("beats") or {}
+    if not isinstance(b, dict):
+        return ["키득", "공감", "뭉클"]
+    return [k for k in ("키득", "공감", "뭉클")
+            if not str(b.get(k, "")).strip() or str(b.get(k, "")).strip() in ("없음", "-", "씬 번호와 장면")]
 
 
 def _render_save_panel():
@@ -1079,6 +1100,8 @@ PROJECT_KEYS = [
     "continuity_reports",   # v3.9.0
     "secret_reports",       # v3.10.0
     "beat_reports",         # v3.11.0
+    "review_reports",       # v3.12.0
+    "episode_drafts",       # v3.12.0
 ]
 
 
@@ -1153,7 +1176,7 @@ def restore_project_snapshot(snap):
         val = snap[k]
         # episodes_*, episode_plots는 키를 다시 int로
         if k in ("episode_plots", "episodes_19", "episodes_15", "episode_summaries", "continuity_reports",
-                 "secret_reports", "beat_reports"):
+                 "secret_reports", "beat_reports", "review_reports", "episode_drafts"):
             if isinstance(val, dict):
                 try:
                     val = {int(kk): vv for kk, vv in val.items()}
@@ -3305,6 +3328,24 @@ with main_tabs[1]:
                                     MAX_TOKENS_EPISODE_PLOT,
                                 )
                             result = safe_json(raw)
+                            # v3.12.0 — 플롯 단계에서 먼저 거름: 키득·공감·뭉클 장면이 비면 1회 다시 설계 (Sonnet · 싼 단계)
+                            _bm = _plot_beats_missing(result, ep_num, concept)
+                            if result and _bm:
+                                _raw2 = call_claude(
+                                    build_episode_plot_prompt(
+                                        block_text, plant_rel, ep_num, prev_sum,
+                                        (st.session_state.producer_note or "") + f"\n[플롯 재설계] 직전 설계에 {', '.join(_bm)} 장면이 비어 있었다. "
+                                        "씬 안에 구체적으로 넣고 beats 항목에 씬 번호와 장면을 적는다.",
+                                        concept_dict=concept,
+                                        total_eps=total_plot_eps,
+                                        intimacy_schedule=concept.get("intimacy_schedule") or st.session_state.get("intimacy_schedule"),
+                                        fact_ledger=format_fact_ledger(st.session_state.get("fact_ledger"), upto_ep=ep_num),
+                                    ),
+                                    MAX_TOKENS_EPISODE_PLOT, label=f"EP{ep_num} 플롯 재설계(장면 보강)",
+                                )
+                                _r2 = safe_json(_raw2) if _raw2 else None
+                                if _r2 and len(_plot_beats_missing(_r2, ep_num, concept)) < len(_bm):
+                                    result = _r2
                             if result:
                                 st.session_state.episode_plots[ep_num] = result
                             else:
@@ -3458,6 +3499,24 @@ with main_tabs[1]:
                                 MAX_TOKENS_EPISODE_PLOT,
                             )
                         result = safe_json(raw)
+                        # v3.12.0 — 플롯 단계에서 먼저 거름: 키득·공감·뭉클 장면이 비면 1회 다시 설계 (Sonnet · 싼 단계)
+                        _bm = _plot_beats_missing(result, ep_select, concept)
+                        if result and _bm:
+                            _raw2 = call_claude(
+                                build_episode_plot_prompt(
+                                    block_text, plant_rel, ep_select, prev_sum,
+                                    (st.session_state.producer_note or "") + f"\n[플롯 재설계] 직전 설계에 {', '.join(_bm)} 장면이 비어 있었다. "
+                                    "씬 안에 구체적으로 넣고 beats 항목에 씬 번호와 장면을 적는다.",
+                                    concept_dict=concept,
+                                    total_eps=total_plot_eps,
+                                    intimacy_schedule=concept.get("intimacy_schedule") or st.session_state.get("intimacy_schedule"),
+                                    fact_ledger=format_fact_ledger(st.session_state.get("fact_ledger"), upto_ep=ep_select),
+                                ),
+                                MAX_TOKENS_EPISODE_PLOT, label=f"EP{ep_select} 플롯 재설계(장면 보강)",
+                            )
+                            _r2 = safe_json(_raw2) if _raw2 else None
+                            if _r2 and len(_plot_beats_missing(_r2, ep_select, concept)) < len(_bm):
+                                result = _r2
                         if result:
                             st.session_state.episode_plots[ep_select] = result
                             st.success(f"✅ EP{ep_select} 플롯 완료")
@@ -3663,7 +3722,25 @@ with main_tabs[2]:
                 if is_minor_cast(concept):  # v3.7.0 — 미성년 작품은 15금 고정
                     write_rating = "15"
 
-                if st.button(f"✍️ EP{ep_write} 집필 시작 ({write_rating}금) · API 2회 (Opus 본문 + Sonnet 요약)", type="primary"):
+                # ── v3.12.0 이중 검수 설정 + 앞 4화 관문 ──
+                _rc1, _rc2 = st.columns([1, 2])
+                with _rc1:
+                    st.checkbox("🧪 이중 검수 (Sonnet 1회)", key="review_on",
+                                help="원고를 쓴 호출과 다른 호출이 타겟 독자 입장에서 키득·공감·뭉클·로맨스·속도·"
+                                     "클리프행어를 0~10점으로 채점합니다. 합격 판정은 점수 기준으로 엔진이 합니다.")
+                with _rc2:
+                    st.radio("불합격이면 검수 지적을 넣어 1회 다시 쓰기 (Opus 1회)", ["앞 4화만", "모든 회차", "끔"],
+                             key="review_auto", horizontal=True)
+                _rr = st.session_state.get("review_reports") or {}
+                _front_fail = [k for k in range(1, 5) if not (_rr.get(k) or {}).get("pass")]
+                _gate_closed = (ep_write >= 5 and _front_fail and not st.session_state.get("front_gate_override"))
+                if ep_write >= 5 and _front_fail:
+                    st.warning(f"🚧 앞 4화 관문 — EP{', EP'.join(map(str, _front_fail))}가 이중 검수를 통과하지 못했거나 "
+                               "검수 전입니다. 1~4화가 재미없으면 뒤를 써도 소용없으니 먼저 1~4화를 통과시키세요.")
+                    st.checkbox("관문을 무시하고 이 회차를 씁니다 (작가 판단)", key="front_gate_override")
+
+                if st.button(f"✍️ EP{ep_write} 집필 시작 ({write_rating}금) · API 3회~ (Opus 본문 + Sonnet 요약·검수)",
+                             type="primary", disabled=bool(_gate_closed)):
                     plot_text = json.dumps(st.session_state.episode_plots[ep_write], ensure_ascii=False, indent=2)
                     chars = json.dumps(st.session_state.character_bible or {
                         "protagonist": concept.get("protagonist", {}),
@@ -3735,68 +3812,115 @@ with main_tabs[2]:
                             if any(sup_full["name"] in ch for ch in ep_chars):
                                 chars_full_data_ep.append(sup_full)
 
-                    with st.spinner(f"EP{ep_write} 집필 중 (Opus)..."):
-                        result = call_claude_opus(
-                            build_episode_write_prompt(
-                                episode_plot=plot_text,
-                                characters=chars,
-                                style_dna=st.session_state.style_dna,
-                                genre=concept.get("genre", ""),
-                                rating=write_rating,
-                                prev_3_episodes=prev_3,
-                                plant_map_relevant=plant_rel,
-                                formula_tags=concept.get("formula_tags", []),
-                                producer_note=st.session_state.producer_note,
-                                style_strength=st.session_state.style_strength,
-                                target_length=target_length,
-                                platform=platform,
-                                primary_motif=concept.get("primary_motif", ""),
-                                secondary_motif=concept.get("secondary_motif", ""),
-                                target_persona=concept.get("target_persona", ""),
-                                concept_dict=concept,
-                                ep_number=ep_write,
-                                total_eps=total_eps,
-                                intimacy_schedule=concept.get("intimacy_schedule") or st.session_state.get("intimacy_schedule"),
-                                narrative_tone=concept.get("narrative_tone", ""),
-                                profession_blocks=prof_blocks_ep,
-                                # v2.6.4: 컨텍스트 인식 묘사 시스템
-                                characters_full_data=chars_full_data_ep,
-                                char_first_eps=char_first_eps_map,
-                                scene_types=scene_types_list,
-                                # v3.0: Phase B 신규 5종 블록 활성화
-                                # (concept_dict / characters_full_data에 v3.0 신규 필드가
-                                #  있으면 자동으로 추가 주입됨. 비어있으면 v2.6.4 동작)
-                                use_v3_blocks=True,
-                                # v3.6.1: 직전 회차 AI 문체 검출 → 이번 회차 경고 (추가 호출 없음)
-                                prev_ai_feedback=(
-                                    build_ai_tell_feedback_block(
-                                        detect_ai_tells(st.session_state.episodes_19[ep_write - 1]),
-                                        ep_write - 1,
-                                    )
-                                    if detect_ai_tells and (ep_write - 1) in st.session_state.episodes_19
-                                    else ""
-                                ),
-                                # v3.8.2: 직전 회차 서술 인칭 유지
-                                prev_narration_person=detect_narration_person(
-                                    st.session_state.episodes_19.get(ep_write - 1, "")
-                                ),
-                                # v3.9.0: 앞 회차 확정 사실 대장
-                                fact_ledger=format_fact_ledger(
-                                    st.session_state.get("fact_ledger"), upto_ep=ep_write
-                                ),
-                                # v3.10.0: 회차 간 반복 동작·엔딩 모양 (무비용)
-                                series_repeat_block=build_series_repeat_block(
-                                    st.session_state.episodes_19, ep_write,
-                                    exempt=format_device_keywords(concept),
-                                ),
+                    def _mk_write_prompt(_notes=""):
+                        return build_episode_write_prompt(
+                            episode_plot=plot_text,
+                            characters=chars,
+                            style_dna=st.session_state.style_dna,
+                            genre=concept.get("genre", ""),
+                            rating=write_rating,
+                            prev_3_episodes=prev_3,
+                            plant_map_relevant=plant_rel,
+                            formula_tags=concept.get("formula_tags", []),
+                            producer_note=st.session_state.producer_note,
+                            style_strength=st.session_state.style_strength,
+                            target_length=target_length,
+                            platform=platform,
+                            primary_motif=concept.get("primary_motif", ""),
+                            secondary_motif=concept.get("secondary_motif", ""),
+                            target_persona=concept.get("target_persona", ""),
+                            concept_dict=concept,
+                            ep_number=ep_write,
+                            total_eps=total_eps,
+                            intimacy_schedule=concept.get("intimacy_schedule") or st.session_state.get("intimacy_schedule"),
+                            narrative_tone=concept.get("narrative_tone", ""),
+                            profession_blocks=prof_blocks_ep,
+                            # v2.6.4: 컨텍스트 인식 묘사 시스템
+                            characters_full_data=chars_full_data_ep,
+                            char_first_eps=char_first_eps_map,
+                            scene_types=scene_types_list,
+                            # v3.0: Phase B 신규 5종 블록 활성화
+                            # (concept_dict / characters_full_data에 v3.0 신규 필드가
+                            #  있으면 자동으로 추가 주입됨. 비어있으면 v2.6.4 동작)
+                            use_v3_blocks=True,
+                            # v3.6.1: 직전 회차 AI 문체 검출 → 이번 회차 경고 (추가 호출 없음)
+                            prev_ai_feedback=(
+                                build_ai_tell_feedback_block(
+                                    detect_ai_tells(st.session_state.episodes_19[ep_write - 1]),
+                                    ep_write - 1,
+                                )
+                                if detect_ai_tells and (ep_write - 1) in st.session_state.episodes_19
+                                else ""
                             ),
+                            # v3.8.2: 직전 회차 서술 인칭 유지
+                            prev_narration_person=detect_narration_person(
+                                st.session_state.episodes_19.get(ep_write - 1, "")
+                            ),
+                            # v3.9.0: 앞 회차 확정 사실 대장
+                            fact_ledger=format_fact_ledger(
+                                st.session_state.get("fact_ledger"), upto_ep=ep_write
+                            ),
+                            # v3.10.0: 회차 간 반복 동작·엔딩 모양 (무비용)
+                            series_repeat_block=build_series_repeat_block(
+                                st.session_state.episodes_19, ep_write,
+                                exempt=format_device_keywords(concept),
+                            ),
+                            review_notes=_notes,  # v3.12.0
+                        )
+
+                    def _write_once(_notes="", _tag="본문 집필"):
+                        return call_claude_opus(
+                            _mk_write_prompt(_notes),
                             MAX_TOKENS_EPISODE,
                             system=build_system_prompt(
                                 narrative_tone=concept.get("narrative_tone", ""),
                                 for_episode_write=True,
                             ),
-                            label=f"EP{ep_write} 본문 집필",
+                            label=f"EP{ep_write} {_tag}",
                         )
+
+                    with st.spinner(f"EP{ep_write} 집필 중 (Opus)..."):
+                        result = _write_once()
+
+                    # ── v3.12.0 이중 검수 — 쓴 호출과 분리된 Sonnet이 독자 입장에서 채점, 불합격이면 1회 다시 쓰기 ──
+                    _rev_on = st.session_state.get("review_on", True)
+                    _auto = st.session_state.get("review_auto", "앞 4화만")
+                    if result and _rev_on:
+                        def _review(_txt):
+                            _raw = call_claude(
+                                build_episode_review_prompt(_txt, ep_write, concept,
+                                                            st.session_state.episode_plots.get(ep_write)),
+                                MAX_TOKENS_ANALYSIS, label=f"EP{ep_write} 이중 검수",
+                            )
+                            _rv = safe_json(_raw) if _raw else None
+                            _ok, _low = judge_review(_rv, ep_write)
+                            return _rv, _ok, _low
+
+                        def _score(_rv):
+                            try:
+                                return sum(float((_rv or {}).get("scores", {}).get(k, 0)) for k in REVIEW_KEYS)
+                            except Exception:
+                                return 0
+
+                        _rv1, _ok1, _low1 = _review(result)
+                        _final = (result, _rv1, _ok1, _low1)
+                        _do_retry = (not _ok1 and _rv1 is not None
+                                     and (_auto == "모든 회차" or (_auto == "앞 4화만" and ep_write <= 4)))
+                        if _do_retry:
+                            st.info(f"🧪 EP{ep_write} 이중 검수 불합격 ({', '.join(_low1)}) — 지적을 넣어 한 번 더 씁니다 (Opus 1회).")
+                            _r2 = _write_once(build_review_notes_block(_rv1, _low1), "재집필(검수 지적 반영)")
+                            if _r2:
+                                _rv2, _ok2, _low2 = _review(_r2)
+                                # 점수가 더 높은 원고를 채택, 다른 하나는 초고 보관함에 남김
+                                if _ok2 or _score(_rv2) > _score(_rv1):
+                                    st.session_state.setdefault("episode_drafts", {})[ep_write] = result
+                                    _final = (_r2, _rv2, _ok2, _low2)
+                                else:
+                                    st.session_state.setdefault("episode_drafts", {})[ep_write] = _r2
+                        result = _final[0]
+                        st.session_state.setdefault("review_reports", {})[ep_write] = {
+                            "review": _final[1], "pass": _final[2], "low": _final[3], "retried": _do_retry,
+                        }
 
                     if result:
                         # v2.6.2: 분량 자동 검증
@@ -4178,6 +4302,50 @@ with main_tabs[2]:
                                        "원고는 바뀌지 않았습니다. 고칠지는 작가가 정합니다.")
                             for _x in _sv:
                                 st.markdown(f"- {_x}")
+
+                    # ── v3.12.0 이중 검수 결과 ──
+                    _rvr = (st.session_state.get("review_reports") or {}).get(ep_write)
+                    if not _rvr:
+                        # 이중 검수 전에 쓴 회차 — 검수만 따로 (원고는 바뀌지 않음)
+                        if st.button(f"🧪 EP{ep_write} 이중 검수만 받기 (Sonnet · API 1회 · 원고는 바뀌지 않음)",
+                                     key=f"review_only_{ep_write}"):
+                            _raw_rv = call_claude(
+                                build_episode_review_prompt(_cur, ep_write, concept,
+                                                            st.session_state.episode_plots.get(ep_write)),
+                                MAX_TOKENS_ANALYSIS, label=f"EP{ep_write} 이중 검수",
+                            )
+                            _rvx = safe_json(_raw_rv) if _raw_rv else None
+                            if _rvx:
+                                _okx, _lowx = judge_review(_rvx, ep_write)
+                                st.session_state.setdefault("review_reports", {})[ep_write] = {
+                                    "review": _rvx, "pass": _okx, "low": _lowx, "retried": False}
+                                st.rerun()
+                    if _rvr:
+                        _rvd = _rvr.get("review") or {}
+                        _sc = _rvd.get("scores") or {}
+                        _ttl = ("✅ 이중 검수 통과" if _rvr.get("pass")
+                                else f"❌ 이중 검수 불합격 — 낮은 항목: {', '.join(_rvr.get('low') or [])}")
+                        if _rvr.get("retried"):
+                            _ttl += " · 지적 반영해 1회 다시 씀"
+                        with st.expander(f"🧪 {_ttl} (EP{ep_write})", expanded=not _rvr.get("pass")):
+                            st.markdown(" · ".join(f"**{k}** {_sc.get(k, '-')}" for k in REVIEW_KEYS))
+                            _ev = _rvd.get("evidence") or {}
+                            for k in REVIEW_KEYS:
+                                if _ev.get(k):
+                                    st.caption(f"{k}: {_ev[k]}")
+                            if _rvd.get("fixes"):
+                                st.markdown("**다시 쓸 때 넣을 장면**")
+                                for _f in _rvd["fixes"][:5]:
+                                    st.markdown(f"- {_f}")
+                    _drafts = st.session_state.get("episode_drafts") or {}
+                    if ep_write in _drafts:
+                        if st.button(f"🔄 EP{ep_write} 다른 초고와 바꾸기 (검수 점수가 낮았던 쪽 · 원고는 보관함과 맞바꿈)",
+                                     key=f"swap_draft_{ep_write}"):
+                            # 인장은 있으면 갱신·없으면 추가 (add_meta_inscription)
+                            _incoming = add_meta_inscription(_drafts[ep_write], concept, rating="19", platform=platform)
+                            _drafts[ep_write], st.session_state.episodes_19[ep_write] = \
+                                st.session_state.episodes_19[ep_write], _incoming
+                            st.rerun()
 
                     # ── v3.11.0 세 장면 — 키득·공감·뭉클 (요약 호출에서 함께 나옴 · 추가 비용 없음) ──
                     _bt = (st.session_state.get("beat_reports") or {}).get(ep_write)
