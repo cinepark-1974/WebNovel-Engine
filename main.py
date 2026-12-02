@@ -3264,30 +3264,8 @@ with main_tabs[1]:
                             
                             # 프로젝트 전체 백업 JSON 생성
                             try:
-                                project_backup = {
-                                    "_engine_version": "v3.0+",
-                                    "_saved_at": _now_iso() if "_now_iso" in dir() else "",
-                                    "_save_reason": f"플롯 {final_done}회차 일괄 생성 직후 자동 백업",
-                                    "concept_card": st.session_state.concept_card,
-                                    "core_arc": st.session_state.core_arc,
-                                    "core_arc_summaries": st.session_state.get("core_arc_summaries", {}),
-                                    "extension_arc": st.session_state.get("extension_arc", []),
-                                    "extension_mode": st.session_state.get("extension_mode", "none"),
-                                    "extension_eps": st.session_state.get("extension_eps", 0),
-                                    "reader_feedback": st.session_state.get("reader_feedback", {}),
-                                    "plant_map_core": st.session_state.plant_map_core,
-                                    "plant_map_extension": st.session_state.get("plant_map_extension", {}),
-                                    "character_bible": st.session_state.character_bible,
-                                    "episode_plots": st.session_state.episode_plots,
-                                    "episodes_19": st.session_state.episodes_19,
-                                    "episodes_15": st.session_state.episodes_15,
-                                    "episode_summaries": st.session_state.get("episode_summaries", {}),
-                                    "producer_note": st.session_state.producer_note,
-                                    "style_dna": st.session_state.get("style_dna", {}),
-                                    "style_strength": st.session_state.get("style_strength", 0.7),
-                                    "brief_text": st.session_state.get("brief_text", ""),
-                                    "intimacy_schedule": st.session_state.get("intimacy_schedule", []),
-                                }
+                                project_backup = {**build_project_snapshot(),  # v3.9.1 키 목록 통일
+                                    "_save_reason": f"플롯 {final_done}회차 일괄 생성 직후 자동 백업"}
                                 from datetime import datetime
                                 ts = datetime.now().strftime("%Y%m%d_%H%M")
                                 title = (st.session_state.concept_card or {}).get("title", "프로젝트")[:20]
@@ -3787,29 +3765,8 @@ with main_tabs[2]:
                             with col_bk_btn:
                                 # 즉시 백업 JSON 생성
                                 try:
-                                    project_backup = {
-                                        "_engine_version": "v3.0+",
-                                        "_save_reason": f"EP{ep_write} 집필 직후 즉시 백업",
-                                        "concept_card": st.session_state.concept_card,
-                                        "core_arc": st.session_state.core_arc,
-                                        "core_arc_summaries": st.session_state.get("core_arc_summaries", {}),
-                                        "extension_arc": st.session_state.get("extension_arc", []),
-                                        "extension_mode": st.session_state.get("extension_mode", "none"),
-                                        "extension_eps": st.session_state.get("extension_eps", 0),
-                                        "reader_feedback": st.session_state.get("reader_feedback", {}),
-                                        "plant_map_core": st.session_state.plant_map_core,
-                                        "plant_map_extension": st.session_state.get("plant_map_extension", {}),
-                                        "character_bible": st.session_state.character_bible,
-                                        "episode_plots": st.session_state.episode_plots,
-                                        "episodes_19": st.session_state.episodes_19,
-                                        "episodes_15": st.session_state.episodes_15,
-                                        "episode_summaries": st.session_state.get("episode_summaries", {}),
-                                        "producer_note": st.session_state.producer_note,
-                                        "style_dna": st.session_state.get("style_dna", {}),
-                                        "style_strength": st.session_state.get("style_strength", 0.7),
-                                        "brief_text": st.session_state.get("brief_text", ""),
-                                        "intimacy_schedule": st.session_state.get("intimacy_schedule", []),
-                                    }
+                                    project_backup = {**build_project_snapshot(),  # v3.9.1: 손으로 나열하던 키 목록이 사실 대장·비용 기록을 빠뜨려 백업에서 사라짐
+                                        "_save_reason": f"EP{ep_write} 집필 직후 즉시 백업"}
                                     from datetime import datetime
                                     ts = datetime.now().strftime("%Y%m%d_%H%M")
                                     title = (st.session_state.concept_card or {}).get("title", "프로젝트")[:20]
