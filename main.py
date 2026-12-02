@@ -1,5 +1,5 @@
 """
-👖 BLUE JEANS WEB NOVEL ENGINE v3.8.1 — main.py
+👖 BLUE JEANS WEB NOVEL ENGINE v3.8.2 — main.py
 3단계 파이프라인 (CONCEPT → BUILD-UP → WRITING) + EXTENSION
 Core Arc 완결형 설계 + 인기 대응 확장 모드
 v3.0: Phase A 데이터 모듈 통합 (motifs/character/market/strategy)
@@ -65,6 +65,8 @@ v3.8.0: [실사용 테스트 반영 — 차인부 EP1까지 직접 실행하며 
         · 본문 집필 추론 강도 기본값 medium → low (EP1 20분+ 지연 사례)
 v3.8.1: 물결표 보호가 실제로 적용되지 않던 문제 수정(__wrapped__ 검사 오류) ·
         스피너에 경과 시간 표시(show_time) — 추론 단계에서도 시간이 계속 흐름
+v3.8.2: 서술 인칭 고정(시리즈 포맷 '서술 인칭' 칸 + 직전 회차 자동 감지) ·
+        15금 작품 다운로드 영역의 '19금' 라벨 정정
 © 2026 BLUE JEANS PICTURES
 """
 
@@ -99,6 +101,7 @@ from prompt import (
     build_ai_tell_fix_prompt,     # v3.6.1
     # v3.7.0 — 시리즈 포맷 · 미성년 보호 · 비밀 누설 검사
     is_minor_cast, format_device_keywords, detect_secret_leaks,
+    detect_narration_person,  # v3.8.2
     # v3.0 Phase D — 기획서 자동 변환
     build_brief_to_seed_prompt, build_brief_episode_extraction_prompt,
 )
@@ -1857,6 +1860,11 @@ with main_tabs[0]:
                                         key="sf_unit")
                 sf_pov = st.text_input("시점 인물", value=sf.get("pov_character", ""), key="sf_pov",
                                        placeholder="예: 태오 — 룰의 '여주' 지시를 이 인물에게 적용")
+                _narr_opts = ["자동 (1화 인칭을 이후 회차에 유지)", "3인칭 제한 시점", "1인칭"]
+                _narr_cur = sf.get("narration") or ""
+                sf_narr = st.selectbox("서술 인칭 (v3.8.2)", _narr_opts,
+                                       index=_narr_opts.index(_narr_cur) if _narr_cur in _narr_opts else 0,
+                                       key="sf_narr")
                 sf_minor = st.checkbox("미성년 주요 인물 (고등학생 등) — 19금 관능 룰 전면 차단",
                                        value=bool(sf.get("minor_cast")), key="sf_minor")
             with c_sf2:
@@ -1899,7 +1907,7 @@ with main_tabs[0]:
 
         series_format_new = {}
         if (sf_type == "게스트형" or sf_dev_text.strip() or st_secret.strip()
-                or sf_pov.strip() or sf_minor):
+                or sf_pov.strip() or sf_minor or not sf_narr.startswith("자동")):
             series_format_new = {
                 "episode_type": sf_type,
                 "guest_unit": sf_unit,
@@ -1907,6 +1915,7 @@ with main_tabs[0]:
                 "format_devices": [{"name": a, "rule": b, "frequency": c}
                                    for a, b, c in _rows(sf_dev_text, 3) if a],
                 "pov_character": sf_pov,
+                "narration": "" if sf_narr.startswith("자동") else sf_narr,
                 "minor_cast": sf_minor,
                 "secret_track": {
                     "secret": st_secret, "holder": st_holder, "seeker": st_seeker,
@@ -3526,6 +3535,10 @@ with main_tabs[2]:
                                     if detect_ai_tells and (ep_write - 1) in st.session_state.episodes_19
                                     else ""
                                 ),
+                                # v3.8.2: 직전 회차 서술 인칭 유지
+                                prev_narration_person=detect_narration_person(
+                                    st.session_state.episodes_19.get(ep_write - 1, "")
+                                ),
                             ),
                             MAX_TOKENS_EPISODE,
                             system=build_system_prompt(
@@ -3888,19 +3901,20 @@ with main_tabs[2]:
 
                     # ★ v3.0+ 다운로드 권장 안내 강화
                     st.markdown("---")
+                    # v3.8.2 — 15금 집필 작품에서 '19금'으로 표시되던 라벨 정정
+                    _rl = "15금" if write_rating == "15" else "19금"
                     st.markdown(
-                        f"### 📥 EP{ep_write} 19금 — 다운로드 권장"
+                        f"### 📥 EP{ep_write} {_rl} — 다운로드 권장"
                     )
                     st.caption(
-                        "**3개 모두 다운로드를 권장**합니다: "
-                        "DOCX (본문 검토용) + JSON 백업 (위 ⬆️ 자동 백업 버튼) + "
-                        "STEP 3-2에서 15금 변환 후 15금 DOCX"
+                        "**DOCX(본문 검토용)와 JSON 백업(위 ⬆️ 즉시 백업 버튼)을 함께 받아 두세요.**"
+                        + (" 듀얼 트랙이면 STEP 3-2에서 15금 변환 후 15금 DOCX도 받으세요." if _rl == "19금" else "")
                     )
                     
                     col_title, col_dl = st.columns([2, 1])
                     with col_title:
                         st.markdown(
-                            f'<span class="rating-badge-19">19금</span> '
+                            f'<span class="rating-badge-{"15" if _rl == "15금" else "19"}">{_rl}</span> '
                             f'**{title_line}** · {len(text):,}자',
                             unsafe_allow_html=True,
                         )
@@ -3915,9 +3929,9 @@ with main_tabs[2]:
                                 text, ep_write, concept, plot_data, "19", platform,
                             )
                         st.download_button(
-                            f"📄 EP{ep_write} 19금 DOCX 다운로드",
+                            f"📄 EP{ep_write} {_rl} DOCX 다운로드",
                             data=docx_bytes,
-                            file_name=f"{make_filename_prefix(concept)}_EP{ep_write:03d}_19금_{datetime.now().strftime('%Y%m%d_%H%M')}.docx",
+                            file_name=f"{make_filename_prefix(concept)}_EP{ep_write:03d}_{_rl}_{datetime.now().strftime('%Y%m%d_%H%M')}.docx",
                             mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                             key=f"dlx19_{ep_write}",
                             type="primary",

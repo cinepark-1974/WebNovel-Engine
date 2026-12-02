@@ -1,5 +1,5 @@
 """
-👖 BLUE JEANS WEB NOVEL ENGINE v3.8.1 — prompt.py
+👖 BLUE JEANS WEB NOVEL ENGINE v3.8.2 — prompt.py
 3단계 파이프라인 (CONCEPT → BUILD-UP → WRITING) + EXTENSION
 Core Arc 완결형 설계 + 인기 대응 확장 모드
 v2.6.4: Context-Aware Description (첫 등장 풀 / 재등장 압축 / 씬 타입 차등)
@@ -52,10 +52,12 @@ v3.7.0: [코미디 패치]
 v3.7.1: 버전 번호만 갱신 (main.py 푸터 버전 표시 패치)
 v3.8.0: Core Arc 게스트형 배치 규칙(청크당 최소 15화 게스트 사연) · 1청크 국면 문구 '남녀' → '주인공과 상대역'
 v3.8.1: 버전 번호만 갱신 (main.py 스피너·물결표 수정)
+v3.8.2: 서술 인칭 고정 — detect_narration_person / get_narration_block,
+        build_episode_write_prompt(prev_narration_person=) · series_format.narration
 © 2026 BLUE JEANS PICTURES
 """
 
-ENGINE_VERSION = "v3.8.1"
+ENGINE_VERSION = "v3.8.2"
 ENGINE_BUILD_DATE = "2026-12-02"
 
 # v3.6.0: 프롬프트 캐싱 분리 표식.
@@ -792,6 +794,42 @@ def detect_secret_leaks(concept, text, ep):
         if hit:
             out.append({"phrase": ph, "count": len(hit), "lines": hit[:3]})
     return out
+
+
+def detect_narration_person(text):
+    """지문(대사 제외)의 서술 인칭 추정 (무비용). '1인칭' / '3인칭' / None.
+
+    v3.8.2 — 실사용 테스트에서 EP1(3인칭) → EP2(1인칭) → EP3(3인칭)로 인칭이 흔들린 문제 대응.
+    """
+    import re as _re
+    if not text:
+        return None
+    quotes = ('"', "'", "\u201c", "\u2018", "「", "『")
+    narr = [ln for ln in text.split("\n") if ln.strip() and not ln.strip().startswith(quotes)]
+    body = "\n".join(narr)
+    first = len(_re.findall(r"(?:^|[\s,])(?:나는|내가|나를|나의|내\s|나도|나만|나한테|나에게)", body))
+    if first >= 8:
+        return "1인칭"
+    if first <= 2 and len(body) > 800:
+        return "3인칭"
+    return None
+
+
+def get_narration_block(concept, prev_person=None):
+    """서술 인칭 고정 지시. 컨셉 카드 설정(series_format.narration)이 우선, 없으면 직전 회차 감지값."""
+    sf = _series_format(concept)
+    fixed = sf.get("narration") or ""
+    pov = sf.get("pov_character") or ""
+    person = fixed or prev_person
+    if not person:
+        return ""
+    who = f"({pov} 시점)" if pov else ""
+    if "1인칭" in person:
+        rule = f"1인칭 '나' 서술{who}. 지문에서 시점 인물을 이름으로 부르지 않는다."
+    else:
+        rule = f"3인칭 제한 시점{who}. 지문에서 '나는/내가'로 서술하지 않는다. 속마음은 작은따옴표 독백으로 쓴다."
+    src = "작품 설정" if fixed else "직전 회차와 동일하게 유지"
+    return f"[★ 서술 인칭 고정 — v3.8.2 · {src}]\n{rule}\n회차마다 인칭을 바꾸지 않는다."
 
 
 def anti_pattern_for(rating, concept=None):
@@ -4387,7 +4425,9 @@ def build_episode_write_prompt(episode_plot, characters, style_dna,
                                # 인자가 비어있어도 v2.6.4 동작 유지 (호환성)
                                use_v3_blocks=True,
                                # v3.6.1 — 직전 회차 AI 문체 검출 결과 (추가 호출 없음)
-                               prev_ai_feedback=""):
+                               prev_ai_feedback="",
+                               # v3.8.2 — 직전 회차 서술 인칭 (자동 감지값)
+                               prev_narration_person=None):
     """회차 원고 집필.
     
     v2.6.4: 컨텍스트 인식 묘사 (첫 등장 풀/재등장 압축/씬 타입 차등)
@@ -4411,6 +4451,7 @@ def build_episode_write_prompt(episode_plot, characters, style_dna,
     anti_pattern_text = anti_pattern_for(rating, concept_dict)
     series_block = get_series_format_block(concept_dict)
     secret_stage_block = get_secret_stage_block(concept_dict, ep_number)
+    narration_block = get_narration_block(concept_dict, prev_narration_person)
     # v2.5 신규
     tone_block = get_narrative_tone_block(narrative_tone) if narrative_tone else ""
     # v2.6 신규 — 직업 블록
@@ -4534,6 +4575,8 @@ def build_episode_write_prompt(episode_plot, characters, style_dna,
 {prev_ai_feedback}
 
 {secret_stage_block}
+
+{narration_block}
 
 [떡밥 맵 — 이번 회차]
 {plant_map_relevant}
