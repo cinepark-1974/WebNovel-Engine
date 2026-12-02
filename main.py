@@ -1,5 +1,5 @@
 """
-👖 BLUE JEANS WEB NOVEL ENGINE v3.5 — main.py
+👖 BLUE JEANS WEB NOVEL ENGINE v3.6 — main.py
 3단계 파이프라인 (CONCEPT → BUILD-UP → WRITING) + EXTENSION
 Core Arc 완결형 설계 + 인기 대응 확장 모드
 v3.0: Phase A 데이터 모듈 통합 (motifs/character/market/strategy)
@@ -20,6 +20,18 @@ v3.5: 계측기 문체 차단 (수치 정밀 표현 절제)
       · A22. 수치 정밀 표현 금지 룰 본문 집필 프롬프트에 강제 주입
       · NUMERIC_PRECISION 12번째 자가검수 축 + UI 라벨 추가
       · 12축 가중치 재조정 (19금 0.05 / 15금 0.08)
+v3.5.1: [안전 패치] 원고 손상 방지
+        · 응답이 길이 한도에서 끊기면 한도를 늘려 1회 재시도, 그래도 끊기면 저장 안 함
+        · 분량 보완 버튼 버그 수정 (집필 버튼 안쪽 중첩으로 실행되지 않던 문제)
+          + 통째 재집필 → 모자란 분량만 장면 추가 (기존 문단 보존, 되돌리기 제공)
+        · 반복 자동 정리 버튼 같은 버그 수정 → 원고 영역으로 이동
+        · 개별 회차 DOCX 파일명에 날짜·시각 추가
+v3.6.0: [비용 패치]
+        · 모델 교체: claude-opus-4-7 → claude-opus-5-5 / claude-sonnet-4-6 → claude-sonnet-5-5
+        · 추론 강도(effort) 기본 low + 추론 여유분(THINKING_HEADROOM) 자동 가산
+        · 회차 집필·플롯 프롬프트 공통 블록 1시간 프롬프트 캐싱 (CACHE_SPLIT)
+        · 호출별 토큰·금액 기록 + "💰 API 사용량 · 비용 설정" 패널 (프로젝트 JSON에 저장)
+        · 비용이 드는 버튼에 "API n회" 표시
 © 2026 BLUE JEANS PICTURES
 """
 
@@ -50,6 +62,7 @@ from prompt import (
     build_ideaseed_to_concept_prompt,
     # v3.0 Phase C — 자가 검수 + 핀포인트 재집필
     build_validation_prompt, build_episode_redo_prompt,
+    build_episode_expand_prompt,  # v3.5.1
     # v3.0 Phase D — 기획서 자동 변환
     build_brief_to_seed_prompt, build_brief_episode_extraction_prompt,
 )
@@ -254,8 +267,8 @@ render_header("WEB NOVEL ENGINE", tagline="SERIALIZED WEB NOVEL")
 # ══════════════════════════════════════════════
 # API Client
 # ══════════════════════════════════════════════
-MODEL_OPUS = "claude-opus-4-7"
-MODEL_SONNET = "claude-sonnet-4-6"
+MODEL_OPUS = "claude-opus-5-5"      # v3.6.0: claude-opus-4-7 → claude-opus-5-5
+MODEL_SONNET = "claude-sonnet-5-5"  # v3.6.0: claude-sonnet-4-6 → claude-sonnet-5-5
 MAX_TOKENS_ARC = 12000
 MAX_TOKENS_EPISODE = 16000   # v2.6.2: 8000→16000, 5,000~6,500자 안정 생성
 # v3.0 수정: 본격 작품(시리즈 OTT, 50화 웹소설)의 풍부한 출력 대응
@@ -265,25 +278,156 @@ MAX_TOKENS_PLANT_MAP = 16000       # 신설 — 떡밥 12~18개 풍부한 출력
 MAX_TOKENS_EPISODE_PLOT = 4000     # 신설 — 회차 1개 플롯 (작은 출력)
 MAX_TOKENS_ANALYSIS = 4000
 
+# ── v3.6.0 비용 관리 ──────────────────────────────────────────
+# Opus 5.5·Sonnet 5.5는 추론(thinking)이 꺼지지 않고, 추론 토큰도
+# max_tokens 한도 안에서 쓰이며 출력 요금으로 과금된다.
+#  · 추론 강도(effort)를 기본 "low"로 낮춰 추론 토큰을 줄인다.
+#  · 각 호출의 max_tokens에 추론 여유분을 더해, 추론이 한도를 먹어
+#    본문이 중간에 끊기는 일을 막는다. (실제 사용한 토큰만 과금)
+THINKING_HEADROOM = 8000
+MAX_TOKENS_CEILING = 64000
+EFFORT_LEVELS = ["low", "medium", "high"]
+DEFAULT_EFFORT = {"episode": "low", "other": "low"}
+
+# 1M 토큰당 달러 (2026-12 공식 가격표 기준. 가격이 바뀌면 여기만 수정)
+#  cache_write_1h = 1시간 캐시 저장 (입력가 2배), cache_read = 캐시 재사용
+MODEL_PRICING = {
+    "claude-opus-5-5":   {"input": 4.0, "output": 20.0, "cache_write_1h": 8.0, "cache_write_5m": 5.0, "cache_read": 0.20},
+    "claude-sonnet-5-5": {"input": 2.0, "output": 10.0, "cache_write_1h": 4.0, "cache_write_5m": 2.5, "cache_read": 0.10},
+}
+
+# 프롬프트 안에 이 표식이 있으면, 표식 앞부분(모든 회차 공통 블록)을
+# 1시간 프롬프트 캐시에 올린다. prompt.py의 build_episode_write_prompt 등이 삽입.
+try:
+    from prompt import CACHE_SPLIT
+except ImportError:
+    CACHE_SPLIT = "<<<BJ_CACHE_SPLIT>>>"
+
 
 @st.cache_resource
 def get_client():
     return anthropic.Anthropic(api_key=st.secrets["ANTHROPIC_API_KEY"])
 
 
-def call_claude(prompt, max_tokens=4096, model=None, system=None):
-    """[v3.0+ 에러 처리 보강] API 호출 + 재시도 + 명확한 에러 표시.
-    
-    이전: 에러 시 silent fail → 작가가 원인 모름
-    이번: 에러 시 명확한 메시지 + 1회 자동 재시도 + None 반환
+def _build_user_content(prompt):
+    """CACHE_SPLIT 표식이 있으면 [공통 블록(캐시) + 회차별 블록] 2개 블록으로 나눈다."""
+    if CACHE_SPLIT in prompt:
+        common, per_call = prompt.split(CACHE_SPLIT, 1)
+        common, per_call = common.strip(), per_call.strip()
+        if common and per_call:
+            return [
+                {"type": "text", "text": common,
+                 "cache_control": {"type": "ephemeral", "ttl": "1h"}},
+                {"type": "text", "text": per_call},
+            ]
+        prompt = (common + "\n\n" + per_call).strip()
+    return prompt
+
+
+def _usage_val(obj, name):
+    if obj is None:
+        return 0
+    if isinstance(obj, dict):
+        return obj.get(name) or 0
+    return getattr(obj, name, 0) or 0
+
+
+def estimate_cost(model, usage):
+    """usage 객체(또는 dict)로 달러 비용 계산."""
+    price = MODEL_PRICING.get(model)
+    if not price:
+        return 0.0
+    inp = _usage_val(usage, "input_tokens")
+    out = _usage_val(usage, "output_tokens")
+    read = _usage_val(usage, "cache_read_input_tokens")
+    write_total = _usage_val(usage, "cache_creation_input_tokens")
+    cc = _usage_val(usage, "cache_creation") or None
+    w5 = _usage_val(cc, "ephemeral_5m_input_tokens") if cc else 0
+    w1 = _usage_val(cc, "ephemeral_1h_input_tokens") if cc else 0
+    if write_total and not (w5 or w1):
+        w1 = write_total  # 이 엔진은 1시간 캐시만 사용
+    return (
+        inp * price["input"]
+        + out * price["output"]
+        + read * price["cache_read"]
+        + w1 * price["cache_write_1h"]
+        + w5 * price["cache_write_5m"]
+    ) / 1_000_000
+
+
+def _call_label(prompt, label):
+    if label:
+        return label
+    first = prompt.strip().split("\n", 1)[0] if prompt else ""
+    first = first.replace("[TASK]", "").strip()
+    return (first[:40] or "기타")
+
+
+def _record_usage(label, model, usage, stop_reason, ok):
+    """호출 1건의 토큰·금액을 세션 로그에 남긴다 (프로젝트 JSON에도 저장됨)."""
+    od = _usage_val(usage, "output_tokens_details") or None
+    entry = {
+        "time": datetime.now().strftime("%m-%d %H:%M:%S"),
+        "label": label,
+        "model": model,
+        "input": _usage_val(usage, "input_tokens"),
+        "cache_write": _usage_val(usage, "cache_creation_input_tokens"),
+        "cache_read": _usage_val(usage, "cache_read_input_tokens"),
+        "output": _usage_val(usage, "output_tokens"),
+        "thinking": _usage_val(od, "thinking_tokens") if od else 0,
+        "cost": round(estimate_cost(model, usage), 4),
+        "stop_reason": stop_reason or "",
+        "saved": bool(ok),
+    }
+    try:
+        log = st.session_state.setdefault("api_usage_log", [])
+        log.append(entry)
+    except Exception:
+        pass
+    return entry
+
+
+def _effort_for(model, effort):
+    if effort in EFFORT_LEVELS:
+        return effort
+    try:
+        if model == MODEL_OPUS:
+            return st.session_state.get("effort_episode", DEFAULT_EFFORT["episode"])
+        return st.session_state.get("effort_other", DEFAULT_EFFORT["other"])
+    except Exception:
+        return "low"
+
+
+def call_claude(prompt, max_tokens=4096, model=None, system=None,
+                effort=None, label=None):
+    """API 호출 + 재시도 + 끊김 차단 + 사용량 기록.
+
+    v3.0+:  에러 시 명확한 메시지 + 1회 자동 재시도 + 빈 문자열 반환
+    v3.5.1: 응답이 길이 한도(max_tokens)에서 끊기면 → 한도를 늘려 1회 재시도
+            → 그래도 끊기면 저장하지 않고 빈 문자열 반환 + 오류 표시
+            (이전: 문장 중간에서 끊긴 원고가 그대로 회차로 저장됨)
+    v3.6.0: 추론 강도(effort) 지정 · 추론 여유분 · 공통 블록 1시간 캐시 ·
+            호출별 토큰·금액 기록 (st.session_state.api_usage_log)
     """
     import time
-    
+
     if model is None:
         model = MODEL_SONNET
     if system is None:
         system = SYSTEM_PROMPT
-    
+    label = _call_label(prompt, label)
+    eff = _effort_for(model, effort)
+    content = _build_user_content(prompt)
+    budget = min(max_tokens + THINKING_HEADROOM, MAX_TOKENS_CEILING)
+
+    def _ui(kind, msg, caption=None):
+        try:
+            getattr(st, kind)(msg)
+            if caption:
+                st.caption(caption)
+        except Exception:
+            pass
+
     last_error = None
     for attempt in range(2):  # 최대 2번 시도 (원본 + 재시도 1회)
         try:
@@ -291,60 +435,74 @@ def call_claude(prompt, max_tokens=4096, model=None, system=None):
             full = []
             with client.messages.stream(
                 model=model,
-                max_tokens=max_tokens,
+                max_tokens=budget,
                 system=system,
-                messages=[{"role": "user", "content": prompt}],
+                messages=[{"role": "user", "content": content}],
+                extra_body={"output_config": {"effort": eff}},
             ) as stream:
                 for text in stream.text_stream:
                     full.append(text)
-            
+                final = stream.get_final_message()
+
             result = "".join(full)
-            
+            stop_reason = getattr(final, "stop_reason", None)
+            usage = getattr(final, "usage", None)
+
+            # ★ v3.5.1 끊김 감지 — 길이 한도에서 멈춘 응답은 저장 금지
+            if stop_reason == "max_tokens":
+                _record_usage(label, model, usage, stop_reason, ok=False)
+                if attempt == 0 and budget < MAX_TOKENS_CEILING:
+                    budget = min(int(budget * 1.5), MAX_TOKENS_CEILING)
+                    _ui("warning",
+                        f"⚠️ 응답이 길이 한도에서 끊겼습니다. 한도를 {budget:,}토큰으로 늘려 1회 다시 시도합니다.")
+                    continue
+                _ui("error",
+                    "❌ 응답이 두 번 모두 길이 한도에서 끊겼습니다. 끊긴 원고는 저장하지 않았습니다.",
+                    "추론 강도를 낮추거나(💰 API 사용량 · 비용 설정), 잠시 후 다시 시도하세요.")
+                return ""
+
+            if stop_reason == "refusal":
+                _record_usage(label, model, usage, stop_reason, ok=False)
+                _ui("error", "❌ 모델이 응답을 거부했습니다 (안전 필터). 결과를 저장하지 않았습니다.")
+                return ""
+
             # 빈 응답 체크
             if not result or len(result.strip()) < 50:
+                _record_usage(label, model, usage, stop_reason, ok=False)
                 last_error = f"API 응답 너무 짧음 ({len(result)}자) — 안전 필터 또는 토큰 부족 가능"
                 if attempt == 0:
                     time.sleep(2)
                     continue  # 재시도
-                # 재시도도 실패 — UI에 표시
-                try:
-                    import streamlit as _st
-                    _st.error(f"⚠️ API 응답 부족 (2회 시도 모두 실패): {last_error}")
-                    _st.caption("프롬프트 길이·안전 필터·일시적 API 문제 가능. 잠시 후 다시 시도하세요.")
-                except Exception:
-                    pass
+                _ui("error", f"⚠️ API 응답 부족 (2회 시도 모두 실패): {last_error}",
+                    "프롬프트 길이·안전 필터·일시적 API 문제 가능. 잠시 후 다시 시도하세요.")
                 return ""
-            
+
+            _record_usage(label, model, usage, stop_reason, ok=True)
             return result
-        
+
         except Exception as e:
             last_error = f"{type(e).__name__}: {str(e)[:200]}"
             if attempt == 0:
                 # 첫 시도 실패 — 잠시 대기 후 재시도
                 time.sleep(3)
                 continue
-            
+
             # 재시도도 실패 — UI에 명확히 표시
-            try:
-                import streamlit as _st
-                _st.error(f"❌ API 호출 실패 (2회 시도): {last_error}")
-                _st.caption(
-                    "원인 가능성:\n"
-                    "- 네트워크 오류 (잠시 후 재시도)\n"
-                    "- API rate limit (1분 후 재시도)\n"
-                    "- 토큰 한도 초과 (입력 또는 출력)\n"
-                    "- 안전 필터 차단\n"
-                    "- API 키 인증 오류"
-                )
-            except Exception:
-                pass
+            _ui("error", f"❌ API 호출 실패 (2회 시도): {last_error}",
+                "원인 가능성:\n"
+                "- 네트워크 오류 (잠시 후 재시도)\n"
+                "- API rate limit (1분 후 재시도)\n"
+                "- 토큰 한도 초과 (입력 또는 출력)\n"
+                "- 안전 필터 차단\n"
+                "- API 키 인증 오류")
             return ""
-    
+
     return ""
 
 
-def call_claude_opus(prompt, max_tokens=8000, system=None):
-    return call_claude(prompt, max_tokens=max_tokens, model=MODEL_OPUS, system=system)
+def call_claude_opus(prompt, max_tokens=8000, system=None, effort=None, label=None):
+    return call_claude(prompt, max_tokens=max_tokens, model=MODEL_OPUS,
+                       system=system, effort=effort, label=label)
 
 
 def safe_json(raw):
@@ -528,6 +686,10 @@ defaults = {
     # v3.0 Phase D — 기획서 회차 스토리라인 보존
     "brief_episode_storylines": {},      # {ep_num: {"label": "", "raw_summary": "", ...}}
     "brief_act_structure": [],           # ACT 구조 정보
+    # v3.6.0 — 비용 관리
+    "api_usage_log": [],                 # 호출별 토큰·금액 기록
+    "effort_episode": "low",             # 본문 집필(Opus) 추론 강도
+    "effort_other": "low",               # 그 밖의 호출(Sonnet) 추론 강도
 }
 for k, v in defaults.items():
     if k not in st.session_state:
@@ -546,6 +708,76 @@ with st.expander("🎬 프로듀서 노트 (전역 적용)", expanded=False):
     )
 
 # ══════════════════════════════════════════════
+# v3.6.0 API 사용량 · 비용 설정 (전역)
+# ══════════════════════════════════════════════
+def _usage_summary(log):
+    tot = {"calls": 0, "cost": 0.0, "input": 0, "cache_read": 0, "cache_write": 0,
+           "output": 0, "thinking": 0}
+    by_label = {}
+    for e in log or []:
+        tot["calls"] += 1
+        for k in ("cost", "input", "cache_read", "cache_write", "output", "thinking"):
+            tot[k] += e.get(k, 0) or 0
+        b = by_label.setdefault(e.get("label", "기타"), {"calls": 0, "cost": 0.0})
+        b["calls"] += 1
+        b["cost"] += e.get("cost", 0) or 0
+    return tot, by_label
+
+
+_log = st.session_state.get("api_usage_log") or []
+_tot, _by = _usage_summary(_log)
+with st.expander(
+    f"💰 API 사용량 · 비용 설정 — 누적 {_tot['calls']}회 · 약 ${_tot['cost']:.2f}",
+    expanded=False,
+):
+    c_e1, c_e2 = st.columns(2)
+    with c_e1:
+        st.session_state.effort_episode = st.selectbox(
+            "본문 집필(Opus) 추론 강도",
+            EFFORT_LEVELS,
+            index=EFFORT_LEVELS.index(st.session_state.get("effort_episode", "low")),
+            help="Opus 5.5는 쓰기 전에 항상 추론하고, 추론 토큰도 출력 요금으로 과금됩니다. "
+                 "low가 가장 저렴합니다. 문장 품질이 아쉬울 때만 medium으로 올리세요.",
+            key="effort_episode_sel",
+        )
+    with c_e2:
+        st.session_state.effort_other = st.selectbox(
+            "기획·플롯·요약·검수(Sonnet) 추론 강도",
+            EFFORT_LEVELS,
+            index=EFFORT_LEVELS.index(st.session_state.get("effort_other", "low")),
+            help="Sonnet 5.5의 기본값은 high입니다. 이 엔진은 비용을 위해 low로 둡니다.",
+            key="effort_other_sel",
+        )
+    if _log:
+        _cache_in = _tot["cache_read"] + _tot["cache_write"] + _tot["input"]
+        _hit = (_tot["cache_read"] / _cache_in * 100) if _cache_in else 0
+        st.caption(
+            f"입력 {_cache_in:,}토큰 (캐시 재사용 {_hit:.0f}%) · 출력 {_tot['output']:,}토큰 "
+            f"(그중 추론 {_tot['thinking']:,}) · 금액은 공식 가격표 기준 추정치입니다."
+        )
+        st.markdown("**작업별 합계**")
+        st.dataframe(
+            [{"작업": k, "호출": v["calls"], "금액($)": round(v["cost"], 3)}
+             for k, v in sorted(_by.items(), key=lambda kv: -kv[1]["cost"])],
+            hide_index=True,
+        )
+        with st.expander(f"최근 호출 {min(len(_log), 30)}건"):
+            st.dataframe(
+                [{"시각": e["time"], "작업": e["label"],
+                  "모델": e["model"].replace("claude-", ""),
+                  "입력": e["input"], "캐시읽기": e["cache_read"], "캐시쓰기": e["cache_write"],
+                  "출력": e["output"], "추론": e["thinking"], "금액($)": e["cost"],
+                  "저장": "O" if e.get("saved") else "X (끊김·실패)"}
+                 for e in reversed(_log[-30:])],
+                hide_index=True,
+            )
+        if st.button("🧹 사용량 기록 비우기", key="clear_usage_log"):
+            st.session_state.api_usage_log = []
+            st.rerun()
+    else:
+        st.caption("아직 이 작품에서 API 호출 기록이 없습니다. 기록은 프로젝트 JSON에도 함께 저장됩니다.")
+
+# ══════════════════════════════════════════════
 # 프로젝트 Save/Load (전역)
 # ══════════════════════════════════════════════
 PROJECT_KEYS = [
@@ -555,6 +787,7 @@ PROJECT_KEYS = [
     "episode_plots", "episodes_19", "episodes_15", "episode_summaries",
     "producer_note", "style_dna", "style_strength", "brief_text",
     "intimacy_schedule",
+    "api_usage_log",  # v3.6.0 — 작품별 누적 비용
 ]
 
 
@@ -683,6 +916,68 @@ def get_prev_summary(ep_number, count=3):
         if s:
             summaries.append(f"EP{i}: {s}")
     return "\n".join(summaries) if summaries else "첫 회차입니다."
+
+
+# ── v3.5.1 분량 보완(장면 추가) 헬퍼 ─────────────────────────────
+def split_paragraphs(text: str) -> list:
+    """원고를 빈 줄 기준 문단으로 나눈다. 원래 줄바꿈을 그대로 보존.
+
+    반환: [{"idx": i, "text": 문단, "sep": 뒤따르는 구분자, "body": 본문 여부}]
+    인장(작품 제목·IP 홀더)과 'EP' 제목 줄은 body=False → 삽입 기준점에서 제외.
+    """
+    import re as _re
+    parts = _re.split(r"(\n[ \t]*\n+)", text or "")
+    paras = []
+    for i in range(0, len(parts), 2):
+        paras.append({"text": parts[i], "sep": parts[i + 1] if i + 1 < len(parts) else ""})
+    body_start = 0
+    for i, p in enumerate(paras[:4]):
+        if p["text"].strip().startswith("EP"):
+            body_start = i + 1
+            break
+    for i, p in enumerate(paras):
+        p["idx"] = i
+        p["body"] = i >= body_start and bool(p["text"].strip())
+    return paras
+
+
+def apply_paragraph_insertions(paras: list, insertions) -> tuple:
+    """[{"after": 문단번호, "text": 새 문단}] 을 끼워 넣는다.
+
+    안전 규칙: 기존 문단 텍스트는 수정하지 않음 · 마지막 문단(클리프행어) 뒤와
+    인장/제목 앞에는 넣지 않음 · 범위 밖 번호는 무시.
+    반환: (합친 원고, 실제 삽입 수)
+    """
+    if isinstance(insertions, dict):
+        insertions = insertions.get("insertions") or []
+    if not isinstance(insertions, list) or not paras:
+        return "".join(p["text"] + p["sep"] for p in paras), 0
+    body_idx = [p["idx"] for p in paras if p.get("body")]
+    if not body_idx:
+        return "".join(p["text"] + p["sep"] for p in paras), 0
+    last_body = body_idx[-1]
+    allowed = set(i for i in body_idx if i != last_body)
+    add_map = {}
+    count = 0
+    for ins in insertions:
+        if not isinstance(ins, dict):
+            continue
+        try:
+            after = int(ins.get("after"))
+        except (TypeError, ValueError):
+            continue
+        new_text = str(ins.get("text") or "").strip()
+        if after not in allowed or not new_text:
+            continue
+        add_map.setdefault(after, []).append(new_text)
+        count += 1
+    out = []
+    for p in paras:
+        out.append(p["text"])
+        for t in add_map.get(p["idx"], []):
+            out.append("\n\n" + t)
+        out.append(p["sep"])
+    return "".join(out), count
 
 
 def make_filename_prefix(concept: dict, max_len: int = 6) -> str:
@@ -1240,7 +1535,7 @@ with main_tabs[0]:
         )
         genre_hint = st.selectbox("장르 (선택)", [""] + list(GENRE_RULES.keys()), key="idea_genre")
 
-        if st.button("💡 아이디어 → 컨셉 카드 생성", type="primary", key="gen_concept_btn"):
+        if st.button("💡 아이디어 → 컨셉 카드 생성 · API 1회", type="primary", key="gen_concept_btn"):
             if not idea.strip():
                 st.error("아이디어를 입력해 주세요.")
             else:
@@ -1792,7 +2087,7 @@ with main_tabs[0]:
         section_header("자동 보강", "AUTO-AUGMENT")
         st.markdown("빈 필드 또는 약한 필드를 엔진이 자동으로 보강합니다. 특히 빌런, Fatal Flaw, 미스터리 질문이 약하면 강화.")
 
-        if st.button("🔧 컨셉 카드 보강 실행"):
+        if st.button("🔧 컨셉 카드 보강 실행 · API 1회"):
             with st.spinner("보강 중..."):
                 raw = call_claude(
                     build_augment_concept_prompt(
@@ -1871,7 +2166,7 @@ with main_tabs[1]:
             sub_header(f"Core Arc — {core_eps}화 완결형")
             st.markdown(f"**{concept['title']}** · {concept['genre']} · 25화 × 2청크 순차 생성")
 
-            if st.button("🚀 Core Arc 생성 (2청크)", type="primary"):
+            if st.button(f"🚀 Core Arc 생성 · API {max(1, core_eps // 25)}회", type="primary"):
                 all_blocks, all_summaries = [], []
                 prev_summary = ""
                 total_chunks = max(1, core_eps // 25)
@@ -1939,7 +2234,7 @@ with main_tabs[1]:
                 if isinstance(core_arc, list) and len(core_arc) == 0:
                     st.warning("⚠️ Core Arc가 비어있습니다. STEP 2-1에서 다시 생성해 주세요.")
                 
-                if st.button("🌱 Core Arc 떡밥 맵 생성", type="primary"):
+                if st.button("🌱 Core Arc 떡밥 맵 생성 · API 1회", type="primary"):
                     arc_text = json.dumps(st.session_state.core_arc, ensure_ascii=False, indent=2)
                     chars = json.dumps({
                         "protagonist": concept.get("protagonist", {}),
@@ -2061,7 +2356,7 @@ with main_tabs[1]:
                     and st.session_state.character_bible.get("love_interests") is not None
                 )
                 
-                btn_label = "👑 1단계: 주연 바이블 생성" if not main_done else "👑 1단계: 주연 재생성"
+                btn_label = ("👑 1단계: 주연 바이블 생성" if not main_done else "👑 1단계: 주연 재생성") + " · API 1회"
                 if st.button(btn_label, type="primary" if not main_done else "secondary", key="gen_main_bible"):
                     prof_chars = _collect_characters_for_prof(concept)
                     prof_blocks_text = build_multi_profession_block(prof_chars) if prof_chars else ""
@@ -2125,7 +2420,7 @@ with main_tabs[1]:
                     and st.session_state.character_bible.get("supporting")
                 )
                 
-                btn_label = "🎭 2단계: 조연 바이블 생성" if not supporting_done else "🎭 2단계: 조연 재생성"
+                btn_label = ("🎭 2단계: 조연 바이블 생성" if not supporting_done else "🎭 2단계: 조연 재생성") + " · API 1회"
                 btn_disabled = not main_done
                 
                 if btn_disabled:
@@ -2192,7 +2487,7 @@ with main_tabs[1]:
             # ── 기존 버튼은 호환용으로 expander에 보존 ──
             with st.expander("🔧 기타 — 기존 통합 생성 (작은 작품 ≤3명일 때)"):
                 st.caption("주연 3명 이하의 작은 작품에는 한 번에 생성도 가능합니다.")
-                if st.button("👥 통합 캐릭터 바이블 생성 (legacy)", key="gen_unified_bible"):
+                if st.button("👥 통합 캐릭터 바이블 생성 (legacy) · API 1회", key="gen_unified_bible"):
                     prof_chars = _collect_characters_for_prof(concept)
                     prof_blocks_text = build_multi_profession_block(prof_chars) if prof_chars else ""
                     
@@ -2362,7 +2657,7 @@ with main_tabs[1]:
                         pass
 
                     if st.button(
-                        f"🚀 {total_plot_eps}회차 플롯 일괄 생성",
+                        f"🚀 {total_plot_eps}회차 플롯 일괄 생성 · API 최대 {total_plot_eps}회",
                         type="primary",
                         key="batch_plot_btn",
                     ):
@@ -2549,7 +2844,7 @@ with main_tabs[1]:
                     )
 
                     exists = ep_select in st.session_state.episode_plots
-                    btn_label = f"🔄 EP{ep_select} 재생성" if exists else f"📋 EP{ep_select} 플롯 설계"
+                    btn_label = (f"🔄 EP{ep_select} 재생성" if exists else f"📋 EP{ep_select} 플롯 설계") + " · API 1회"
 
                     if st.button(btn_label, type="primary"):
                         target_block = None
@@ -2661,7 +2956,7 @@ with main_tabs[1]:
                 )
                 st.session_state.reader_feedback = reader_feedback
 
-                if st.button("🚀 Extension Arc 생성", type="primary"):
+                if st.button(f"🚀 Extension Arc 생성 · API {max(1, ext_eps // 25)}회", type="primary"):
                     total_ext_chunks = max(1, ext_eps // 25)
                     all_ext_blocks = []
                     prev_summary = ""
@@ -2771,7 +3066,7 @@ with main_tabs[2]:
             else:
                 write_rating = "19" if "19" in rating_mode else "15"
 
-                if st.button(f"✍️ EP{ep_write} 집필 시작 ({write_rating}금)", type="primary"):
+                if st.button(f"✍️ EP{ep_write} 집필 시작 ({write_rating}금) · API 2회 (Opus 본문 + Sonnet 요약)", type="primary"):
                     plot_text = json.dumps(st.session_state.episode_plots[ep_write], ensure_ascii=False, indent=2)
                     chars = json.dumps(st.session_state.character_bible or {
                         "protagonist": concept.get("protagonist", {}),
@@ -2881,6 +3176,7 @@ with main_tabs[2]:
                                 narrative_tone=concept.get("narrative_tone", ""),
                                 for_episode_write=True,
                             ),
+                            label=f"EP{ep_write} 본문 집필",
                         )
 
                     if result:
@@ -2899,6 +3195,7 @@ with main_tabs[2]:
                         summary_raw = call_claude(
                             build_episode_summary_prompt(result, ep_write),
                             MAX_TOKENS_ANALYSIS,
+                            label=f"EP{ep_write} 요약",
                         )
                         st.session_state.episode_summaries[ep_write] = summary_raw.strip()
                         
@@ -2981,27 +3278,10 @@ with main_tabs[2]:
                                         f"검토 필요 {review_count}개"
                                     )
                                     
-                                    col_clean1, col_clean2 = st.columns([2, 1])
-                                    with col_clean1:
-                                        st.caption(
-                                            "LLM이 분량 채우려 동일 줄을 반복한 케이스. "
-                                            "안전하게 자동 정리 가능합니다."
-                                        )
-                                    with col_clean2:
-                                        if st.button(
-                                            f"🧹 반복 자동 정리",
-                                            key=f"clean_rep_{ep_write}",
-                                            type="primary",
-                                            use_container_width=True,
-                                        ):
-                                            cleaned, log = auto_clean_safe_repetitions(result)
-                                            st.session_state.episodes_19[ep_write] = cleaned
-                                            removed = log.get("removed_chars", 0)
-                                            st.success(
-                                                f"✅ {log.get('removed_count', 0)}개 반복 정리 — "
-                                                f"{removed:,}자 절감 ({len(result):,} → {len(cleaned):,}자)"
-                                            )
-                                            st.rerun()
+                                    st.caption(
+                                        "LLM이 분량 채우려 동일 줄을 반복한 케이스. "
+                                        "아래 원고 영역의 '🧹 반복 자동 정리' 버튼으로 정리할 수 있습니다."
+                                    )
                             
                             # 검토 리포트 (자동·검토 항목 모두)
                             if auto_count > 0 or review_count > 0:
@@ -3023,49 +3303,9 @@ with main_tabs[2]:
                                 f"부족 {shortage:,}자)"
                             )
                             st.warning(
-                                f"💡 **분량 미달 원인:**\n"
-                                f"- LLM이 짧게 종결한 경향. 아래 '분량 보완 재집필' 사용 권장."
+                                f"💡 **분량 미달 원인:** LLM이 짧게 종결한 경향. "
+                                f"아래 원고 영역의 '분량 보완(장면 추가)' 버튼을 사용하세요."
                             )
-                            # 분량 보완 재집필 버튼
-                            if st.button(
-                                f"🔁 EP{ep_write} 분량 보완 재집필 (현재 {result_len:,}자 → {target_len:,}자 목표)",
-                                type="primary",
-                                key=f"expand_{ep_write}",
-                            ):
-                                expand_prompt = f"""다음 회차 원고는 분량 미달입니다 ({result_len}자, 목표 {target_len}자).
-원본의 서사·캐릭터·대사·플롯을 그대로 유지하면서, 다음 방식으로 분량을 늘려서 재작성하세요:
-
-1. 각 씬의 시작 묘사 보강 (배경·인물 진입)
-2. 대사 직후 반응(표정·생각·내면 독백) 추가
-3. 감각적 디테일 (시각·청각·후각·촉각) 풀어쓰기
-4. 인물 간 비언어적 신호 (시선·호흡·정적·손짓) 묘사 추가
-5. 회상·복선 자연스럽게 녹이기
-
-★ 최소 {min_required}자 이상, 목표 {target_len}자
-★ 원본의 사건·대사·전개 변경 금지 (디테일만 보강)
-★ 첫 줄 회차 제목 그대로 유지
-
-[원본 원고]
-{result}
-
-[출력] 분량이 늘어난 재집필 원고 텍스트만. 첫 줄 회차 제목 유지.""".strip()
-
-                                with st.spinner(f"EP{ep_write} 분량 보완 중 (Opus)..."):
-                                    expanded = call_claude_opus(
-                                        expand_prompt,
-                                        MAX_TOKENS_EPISODE,
-                                        system=build_system_prompt(
-                                            narrative_tone=concept.get("narrative_tone", ""),
-                                            for_episode_write=True,
-                                        ),
-                                    )
-                                if expanded:
-                                    st.session_state.episodes_19[ep_write] = expanded
-                                    st.success(
-                                        f"✅ EP{ep_write} 분량 보완 완료: "
-                                        f"{result_len:,}자 → {len(expanded):,}자"
-                                    )
-                                    st.rerun()
                         elif result_len > platform_spec["max"]:
                             st.warning(
                                 f"⚠️ EP{ep_write} 분량 초과: {result_len:,}자 "
@@ -3077,6 +3317,79 @@ with main_tabs[2]:
                                 f"✅ EP{ep_write} 집필 완료 — "
                                 f"{result_len:,}자 (목표 {target_len:,}자, 적정 분량)"
                             )
+
+                # ── v3.5.1 분량 보완 (장면 추가 방식) ─────────────────────
+                # 이전: 이 버튼이 '집필 시작' 버튼 안쪽에 있어서, 누르면 화면이
+                #       다시 그려지며 바깥 조건이 풀려 실행되지 않았음.
+                #       또 원고 전체를 통째로 다시 써서 비용이 컸음.
+                # 이번: 원고 영역에 항상 표시 · 기존 문단은 한 글자도 바꾸지 않고
+                #       모자란 분량만큼 새 장면/문단을 끼워 넣음 · 되돌리기 제공
+                if ep_write in st.session_state.episodes_19:
+                    _cur = st.session_state.episodes_19[ep_write]
+                    _spec = PLATFORM_LENGTH.get(platform, PLATFORM_LENGTH["카카오페이지"])
+                    _cur_len = len(_cur)
+                    _backups = st.session_state.setdefault("episode_pre_expand", {})
+                    if _cur_len < _spec["min"]:
+                        _short = _spec["target"] - _cur_len
+                        st.warning(
+                            f"⚠️ EP{ep_write} 분량 미달: {_cur_len:,}자 "
+                            f"(최소 {_spec['min']:,}자 · 목표 {_spec['target']:,}자)"
+                        )
+                        if st.button(
+                            f"➕ EP{ep_write} 분량 보완 — 약 {_short:,}자 장면 추가 (Opus · API 1회)",
+                            key=f"expand_v351_{ep_write}",
+                        ):
+                            _paras = split_paragraphs(_cur)
+                            with st.spinner(f"EP{ep_write} 추가 장면 집필 중 (Opus)..."):
+                                _raw = call_claude_opus(
+                                    build_episode_expand_prompt(
+                                        _paras, shortage=_short,
+                                        min_len=_spec["min"], target_len=_spec["target"],
+                                        style_dna=st.session_state.style_dna,
+                                    ),
+                                    max_tokens=max(3000, int(_short * 1.6)),
+                                    system=build_system_prompt(
+                                        narrative_tone=concept.get("narrative_tone", ""),
+                                        for_episode_write=True,
+                                    ),
+                                    label=f"EP{ep_write} 분량 보완",
+                                )
+                            _ins = safe_json(_raw) if _raw else None
+                            _merged, _n = apply_paragraph_insertions(_paras, _ins)
+                            if _n > 0:
+                                _backups[ep_write] = _cur
+                                st.session_state.episodes_19[ep_write] = _merged
+                                st.success(
+                                    f"✅ EP{ep_write} 장면 {_n}곳 추가: "
+                                    f"{_cur_len:,}자 → {len(_merged):,}자 (기존 문단은 그대로)"
+                                )
+                                st.rerun()
+                            else:
+                                st.error("❌ 추가할 장면을 받지 못했습니다. 원고는 바뀌지 않았습니다.")
+                    # v3.5.1: 반복 자동 정리도 같은 이유(집필 버튼 안쪽 중첩)로 작동하지
+                    #         않았으므로 원고 영역으로 이동. API 호출 없음.
+                    try:
+                        from repetition_filter import detect_repetitions, auto_clean_safe_repetitions
+                        _det = detect_repetitions(_cur)
+                        _auto_n = len(_det.get("auto_clean_targets", []))
+                    except Exception:
+                        _auto_n = 0
+                    if _auto_n > 0:
+                        if st.button(f"🧹 EP{ep_write} 반복 자동 정리 — {_auto_n}곳 (API 호출 없음)",
+                                     key=f"clean_rep_v351_{ep_write}"):
+                            _cleaned, _log = auto_clean_safe_repetitions(_cur)
+                            _backups[ep_write] = _cur
+                            st.session_state.episodes_19[ep_write] = _cleaned
+                            st.success(
+                                f"✅ {_log.get('removed_count', 0)}개 반복 정리 — "
+                                f"{len(_cur):,} → {len(_cleaned):,}자"
+                            )
+                            st.rerun()
+                    if ep_write in _backups:
+                        if st.button(f"↩️ EP{ep_write} 직전 보완·정리 이전으로 되돌리기",
+                                     key=f"expand_undo_{ep_write}"):
+                            st.session_state.episodes_19[ep_write] = _backups.pop(ep_write)
+                            st.rerun()
 
                 if ep_write in st.session_state.episodes_19:
                     text = st.session_state.episodes_19[ep_write]
@@ -3115,7 +3428,7 @@ with main_tabs[2]:
                         st.download_button(
                             f"📄 EP{ep_write} 19금 DOCX 다운로드",
                             data=docx_bytes,
-                            file_name=f"{make_filename_prefix(concept)}_EP{ep_write:03d}_19금.docx",
+                            file_name=f"{make_filename_prefix(concept)}_EP{ep_write:03d}_19금_{datetime.now().strftime('%Y%m%d_%H%M')}.docx",
                             mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                             key=f"dlx19_{ep_write}",
                             type="primary",
@@ -3136,12 +3449,13 @@ with main_tabs[2]:
                 else:
                     ep_conv = st.selectbox("변환할 회차", written, key="ep_conv_select")
 
-                    if st.button(f"🔄 EP{ep_conv} → 15금 변환", type="primary"):
+                    if st.button(f"🔄 EP{ep_conv} → 15금 변환 · API 1회", type="primary"):
                         text_19 = st.session_state.episodes_19[ep_conv]
                         with st.spinner(f"EP{ep_conv} 변환 중..."):
                             result = call_claude(
                                 build_rating_convert_prompt(text_19),
                                 MAX_TOKENS_EPISODE,
+                                label=f"EP{ep_conv} 15금 변환",
                             )
                         if result and len(result.strip()) >= 100:
                             # ★ v3.0+ 메타라인 인장 자동 삽입
@@ -3187,7 +3501,7 @@ with main_tabs[2]:
                             st.download_button(
                                 f"📄 EP{ep_conv} 15금 DOCX",
                                 data=docx_bytes_15_top,
-                                file_name=f"{make_filename_prefix(concept)}_EP{ep_conv:03d}_15금.docx",
+                                file_name=f"{make_filename_prefix(concept)}_EP{ep_conv:03d}_15금_{datetime.now().strftime('%Y%m%d_%H%M')}.docx",
                                 mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                                 key=f"dlx15_top_{ep_conv}",
                                 type="primary",
@@ -3226,7 +3540,7 @@ with main_tabs[2]:
                                 st.download_button(
                                     "📄 DOCX",
                                     data=docx_bytes_15,
-                                    file_name=f"{make_filename_prefix(concept)}_EP{ep_conv:03d}_15금.docx",
+                                    file_name=f"{make_filename_prefix(concept)}_EP{ep_conv:03d}_15금_{datetime.now().strftime('%Y%m%d_%H%M')}.docx",
                                     mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                                     key=f"dlx15_{ep_conv}",
                                 )
@@ -3245,7 +3559,7 @@ with main_tabs[2]:
                 ep_check = st.selectbox("검사할 회차", all_written, key="ep_check_sel")
                 check_rating = st.radio("검사 대상", ["19금", "15금"], horizontal=True, key="check_rt")
 
-                if st.button(f"🔍 EP{ep_check} 품질 검사", type="primary"):
+                if st.button(f"🔍 EP{ep_check} 품질 검사 · API 1회", type="primary"):
                     text = (st.session_state.episodes_19.get(ep_check, "") if check_rating == "19금"
                             else st.session_state.episodes_15.get(ep_check, ""))
                     if not text:
@@ -3345,7 +3659,7 @@ with main_tabs[2]:
                     
                     # 자가 검수 실행 버튼
                     if st.button(
-                        f"⚙️ EP{ep_check} 자가 검수 실행 (5축 종합)",
+                        f"⚙️ EP{ep_check} 자가 검수 실행 (5축 종합) · API 호출 없음",
                         type="primary",
                         key="run_v3_validation_btn",
                     ):
@@ -3544,7 +3858,7 @@ with main_tabs[2]:
                 )
 
                 if st.button(
-                    f"🔍 EP{sim_ep} ({sim_rating}) 독자 시뮬레이션 실행",
+                    f"🔍 EP{sim_ep} ({sim_rating}) 독자 시뮬레이션 실행 · API {len(sim_personas)}회",
                     type="primary",
                     key="run_sim_btn",
                     disabled=not sim_personas,

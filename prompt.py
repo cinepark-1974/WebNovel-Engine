@@ -1,5 +1,5 @@
 """
-👖 BLUE JEANS WEB NOVEL ENGINE v3.5 — prompt.py
+👖 BLUE JEANS WEB NOVEL ENGINE v3.6 — prompt.py
 3단계 파이프라인 (CONCEPT → BUILD-UP → WRITING) + EXTENSION
 Core Arc 완결형 설계 + 인기 대응 확장 모드
 v2.6.4: Context-Aware Description (첫 등장 풀 / 재등장 압축 / 씬 타입 차등)
@@ -27,11 +27,23 @@ v3.5:   계측기 문체 차단 (수치 정밀 표현 절제)
           3단 심각도 + 환원 예시표 + 직업적 예외 조항 포함
         · engine_validator 12번째 자가검수 축 NUMERIC_PRECISION 신설
           (19금 가중치 0.05 / 15금 가중치 0.08)
+v3.5.1: 분량 보완 장면 추가 프롬프트 build_episode_expand_prompt 신설
+        · 원고 전체 재집필 대신 삽입할 새 문단만 JSON으로 받음 (출력 토큰 절감)
+v3.6.0: 프롬프트 캐싱 분리 표식 CACHE_SPLIT 신설
+        · build_episode_write_prompt: 공통 블록(룰셋·장르·톤·문체·캐릭터 바이블) →
+          표식 → 회차별 블록(플롯·이전 회차·떡밥·페이싱) 순으로 재배치 (내용 동일)
+        · build_episode_plot_prompt: 공통 규칙 → 표식 → 회차별 재료 순으로 재배치
 © 2026 BLUE JEANS PICTURES
 """
 
-ENGINE_VERSION = "v3.5.0"
-ENGINE_BUILD_DATE = "2026-07-19"
+ENGINE_VERSION = "v3.6.0"
+ENGINE_BUILD_DATE = "2026-12-02"
+
+# v3.6.0: 프롬프트 캐싱 분리 표식.
+# 이 표식 앞 = 모든 회차가 공유하는 블록 (룰셋·장르·톤·문체·캐릭터 바이블)
+# 이 표식 뒤 = 회차마다 바뀌는 블록 (플롯·이전 회차·떡밥·회차별 지시)
+# main.call_claude()가 표식 앞부분을 1시간 프롬프트 캐시에 올린다.
+CACHE_SPLIT = "<<<BJ_CACHE_SPLIT>>>"
 
 # =================================================================
 # [v3.0] Phase A 데이터 모듈 import (선택적 — 실패해도 v2.6.4 동작 유지)
@@ -3589,22 +3601,10 @@ def build_episode_plot_prompt(arc_block, plant_map, ep_number,
     pacing_block = get_pacing_block(ep_number, total_eps)
     intimacy_directive = get_intimacy_schedule_for_ep(intimacy_schedule, ep_number)
 
-    return f"""[TASK] EP{ep_number} 회차 플롯 설계 (전체 {total_eps}화 중)
-
-[아크 블록]
-{arc_block}
-
-[떡밥 맵 — 이번 회차 관련]
-{plant_map}
-
-[이전 회차 요약]
-{prev_summary}
+    # v3.6.0: 공통 규칙(캐시) → CACHE_SPLIT → 회차별 재료 순서로 재배치.
+    return f"""[TASK] 웹소설 회차 플롯 설계 (전체 {total_eps}화)
 
 {character_flags}
-
-{pacing_block}
-
-{intimacy_directive}
 
 {_pn_block(producer_note)}
 
@@ -3615,6 +3615,22 @@ def build_episode_plot_prompt(arc_block, plant_map, ep_number,
 {CLIFFHANGER_RULES}
 
 {CLIFFHANGER_REALITY_FILTER}
+
+{CACHE_SPLIT}
+[이번 작업] EP{ep_number} 회차 플롯 설계 (전체 {total_eps}화 중)
+
+[아크 블록]
+{arc_block}
+
+[떡밥 맵 — 이번 회차 관련]
+{plant_map}
+
+[이전 회차 요약]
+{prev_summary}
+
+{pacing_block}
+
+{intimacy_directive}
 
 [씬 구성 엄수 규칙]
 ★ 반드시 3~4씬으로 구성 (2씬은 분량 부족, 5씬 이상은 밀도 저하)
@@ -4156,6 +4172,8 @@ def build_episode_write_prompt(episode_plot, characters, style_dna,
     hook_min = int(target_len * 0.13)    # 훅 13%
     hook_max = int(target_len * 0.17)    # 훅 17%
 
+    # v3.6.0: 공통 블록(캐시) → CACHE_SPLIT → 회차별 블록 순서로 재배치.
+    #         블록 내용은 v3.5.0과 동일하고 배치 순서만 바뀜.
     return f"""[TASK] 웹소설 EP 원고 집필 — 플랫폼: {platform}
 
 {tone_block}
@@ -4169,25 +4187,10 @@ def build_episode_write_prompt(episode_plot, characters, style_dna,
 {persona_block}
 
 {character_flags}
-{prof_section}
-
-{contextual_desc_block}
-
-{v3_char_role_block}
 
 {v3_formula_block}
 
-{v3_motif_block_v3}
-
-{v3_mind_flow_block}
-
-{v3_market_block}
-
 {MISE_EN_SCENE_CHECKLIST}
-
-{pacing_block}
-
-{intimacy_directive}
 
 {_rating_block(rating)}
 
@@ -4211,6 +4214,24 @@ def build_episode_write_prompt(episode_plot, characters, style_dna,
 
 [캐릭터 바이블]
 {characters}
+
+{CACHE_SPLIT}
+[이번 회차 전용 블록 — EP{ep_number}]
+{prof_section}
+
+{contextual_desc_block}
+
+{v3_char_role_block}
+
+{v3_motif_block_v3}
+
+{v3_mind_flow_block}
+
+{v3_market_block}
+
+{pacing_block}
+
+{intimacy_directive}
 
 [떡밥 맵 — 이번 회차]
 {plant_map_relevant}
@@ -4569,3 +4590,55 @@ def build_episode_redo_prompt(
 # =================================================================
 # [v3.0 Phase C END] 자가 검수 빌더
 # =================================================================
+
+
+# =================================================================
+# [v3.5.1] 분량 보완 — 장면 추가 방식
+# 원고 전체를 다시 쓰지 않고, 모자란 분량만큼 새 문단/장면만 받아 끼워 넣는다.
+# 기존 문단은 코드가 그대로 보존 (main.apply_paragraph_insertions).
+# =================================================================
+def build_episode_expand_prompt(paragraphs, shortage, min_len, target_len,
+                                style_dna="", style_strength="중"):
+    """paragraphs: main.split_paragraphs() 결과 리스트."""
+    numbered = []
+    body_ids = []
+    for p in paragraphs:
+        if p.get("body"):
+            body_ids.append(p["idx"])
+            numbered.append(f"[{p['idx']}] {p['text'].strip()}")
+        elif p.get("text", "").strip():
+            numbered.append(f"[머리말 — 삽입 불가] {p['text'].strip()}")
+    last_id = body_ids[-1] if body_ids else 0
+    n_ins = 2 if shortage < 1500 else 3 if shortage < 3000 else 4
+    return f"""[TASK] 웹소설 회차 분량 보완 — 장면 추가
+
+현재 원고가 분량 미달입니다. 원고를 다시 쓰지 말고, 빠진 장면·호흡을 새로 써서
+기존 문단 사이에 끼워 넣을 텍스트만 출력하세요.
+
+{_style_block(style_dna, style_strength)}
+
+{AI_ANTI_PATTERN}
+
+{WEB_NOVEL_PROSE_RULES}
+
+[추가 분량]
+- 총 약 {shortage:,}자를 {n_ins}곳 안팎에 나눠 추가 (보완 후 최소 {min_len:,}자 · 목표 {target_len:,}자)
+- 한 곳에 몰지 말 것. 각 추가분은 300~1,500자
+
+[추가 원칙]
+★ 기존 문단은 절대 다시 쓰지 않는다. 새 텍스트만 쓴다.
+★ 앞뒤 문단과 바로 이어지도록 쓴다. 추가분만 읽어도 어색하지 않게.
+★ 새 사건·새 인물·새 정보 공개 금지. 이미 일어난 장면의 대사 주고받기·반응·
+  행동·감각을 늘리는 방식으로만 보완한다.
+★ 대사 비율 40% 이상 유지. 지문으로 감정을 설명하지 않는다.
+★ 마지막 문단 [{last_id}] 뒤에는 넣지 않는다 (클리프행어 보존).
+★ 웹소설식 줄바꿈 (문장마다 줄바꿈, 문단 사이 빈 줄)
+
+[현재 원고 — 문단 번호]
+{chr(10).join(numbered)}
+
+[출력 — JSON만]
+{{"insertions": [
+  {{"after": 문단번호(정수), "text": "끼워 넣을 새 텍스트"}}
+]}}
+""".strip()
