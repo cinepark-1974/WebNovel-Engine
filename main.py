@@ -3876,7 +3876,7 @@ with main_tabs[2]:
                             with st.spinner(f"EP{ep_write} 추가 장면 집필 중 (Opus)..."):
                                 _raw = call_claude_opus(
                                     build_episode_expand_prompt(
-                                        _paras, shortage=_short,
+                                        _paras, shortage=int(_short * 1.3),  # v3.9.1: 모델이 요청량의 6~7할만 채움(실주행 EP8 1,062→702자)
                                         min_len=_spec["min"], target_len=_spec["target"],
                                         style_dna=st.session_state.style_dna,
                                         concept=concept,  # v3.7.0
