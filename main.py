@@ -1,5 +1,5 @@
 """
-👖 BLUE JEANS WEB NOVEL ENGINE v3.9.0 — main.py
+👖 BLUE JEANS WEB NOVEL ENGINE v3.9.1 — main.py
 3단계 파이프라인 (CONCEPT → BUILD-UP → WRITING) + EXTENSION
 Core Arc 완결형 설계 + 인기 대응 확장 모드
 v3.0: Phase A 데이터 모듈 통합 (motifs/character/market/strategy)
@@ -75,6 +75,10 @@ v3.9.0: [남은 문제 일괄 수정]
         · 분량 초과: 줄이기 제안(문단별 축약·삭제안, 작가가 체크한 것만 적용 · 되돌리기)
         · "👉 지금 할 일" 한 줄 안내 (실행 끝에서 갱신)
         · 집필 완료 메시지에 원고 위치 안내, 주연 바이블 실패 시 재시도 안내
+v3.9.1: [실주행 버그] 프로젝트 JSON을 불러온 뒤 STEP 1 직접 입력 양식의 주인공·시리즈 포맷·
+        비밀 단계 칸이 빈 값으로 남음 (입력칸이 첫 화면 값을 기억) → '저장'을 누르면 카드가
+        빈 값으로 덮어써짐. 카드가 바뀌면 양식 기억값을 비우고 새 카드 값으로 다시 채움
+        (_reset_direct_form_if_card_changed)
 © 2026 BLUE JEANS PICTURES
 """
 
@@ -1005,6 +1009,35 @@ def build_project_snapshot():
     return snap
 
 
+DIRECT_FORM_KEYS = (
+    "pname", "pgoal", "pneed", "pflaw", "pprof",
+    "sf_type", "sf_unit", "sf_pov", "sf_narr", "sf_minor", "sf_tpl", "sf_devices",
+    "st_secret", "st_holder", "st_seeker", "st_reveal", "st_stages", "st_leaks",
+    "direct_primary_motif", "direct_secondary_motif", "direct_target_persona",
+    "direct_narrative_tone", "direct_is_antihero", "direct_naming_style",
+    "direct_empathy_points", "direct_inner_style",
+    "orientation_mode_radio", "consumption_tier_multiselect",
+)
+
+
+def _card_signature(card):
+    import hashlib as _hl
+    try:
+        raw = json.dumps(card or {}, ensure_ascii=False, sort_keys=True, default=str)
+    except Exception:
+        raw = repr(card)
+    return _hl.md5(raw.encode("utf-8")).hexdigest()
+
+
+def _reset_direct_form_if_card_changed(card):
+    """v3.9.1: 컨셉 카드가 바뀌었으면 직접 입력 양식의 위젯 기억값을 지운다."""
+    sig = _card_signature(card)
+    if st.session_state.get("_direct_form_sig") != sig:
+        for k in DIRECT_FORM_KEYS:
+            st.session_state.pop(k, None)
+        st.session_state["_direct_form_sig"] = sig
+
+
 def restore_project_snapshot(snap):
     """저장된 스냅샷을 세션 상태에 복원."""
     if not isinstance(snap, dict):
@@ -1896,6 +1929,10 @@ with main_tabs[0]:
         st.markdown("9칸 양식에 직접 입력합니다.")
 
         card = st.session_state.concept_card
+        # v3.9.1: 프로젝트 불러오기·IdeaSeed 변환 등으로 카드가 바뀌면 입력칸 기억값을 비워
+        #   새 카드 값으로 다시 채운다. (이전엔 첫 화면의 빈 값이 남아 '저장'을 누르면
+        #   주인공·시리즈 포맷·비밀 단계가 빈 값으로 덮어써지는 사고가 있었음)
+        _reset_direct_form_if_card_changed(card)
         col1, col2 = st.columns(2)
         with col1:
             title = st.text_input("가제", value=card.get("title", ""))
